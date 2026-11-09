@@ -6,9 +6,10 @@ urlpatterns = [
     path("", views.index, name="index"),
     path("mcp", views.mcp_page, name="mcp_page"),
     path("architecture", views.architecture_page, name="architecture_page"),
-    # A2A（Agent2Agent）：对外提供 agent 能力
+    # A2A（Agent2Agent）：对外提供 agent 能力（协议 v1.0）
     path("agent-card.json", a2a_views.agent_card, name="a2a_agent_card"),
     path(".well-known/agent-card.json", a2a_views.a2a_well_known, name="a2a_agent_card_well_known"),
+    path("a2a/guide", a2a_views.connection_guide, name="a2a_connection_guide"),
     path("a2a", a2a_views.a2a_endpoint, name="a2a_endpoint"),
     path("architecture/data", views.architecture_data, name="architecture_data"),
     path("chat/sessions", views.sessions, name="sessions"),

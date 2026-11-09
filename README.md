@@ -13,7 +13,7 @@
 - MCP 客户端：本项目的 agent 也能**反过来调用外部 MCP 服务**，在【设置 → MCP 服务】里增删，或写根目录 `mcp.json`
 - 本地 MCP 服务：内置**文件系统**与 **SQLite 只读**两个独立服务，独立页面 `/mcp` 管理状态、工具、启停
 - 架构图：`/architecture` 交互页（分层 / 功能 / 数据流 / MCP 双向 / A2A），节点可点看代码位置
-- A2A：作为 **Agent2Agent 服务端**对外协作（`/agent-card.json` + `/a2a`），任务有生命周期、可多轮、可取消
+- A2A：作为 **Agent2Agent 服务端**对外协作，协议 **v1.0**（`/agent-card.json` + `/a2a` + `/a2a/guide`），任务有生命周期、可多轮、可取消
 - Skill：**渐进式披露**的操作手册，只把 `name+description` 进上下文，正文由 `load_skill` 按需加载
 - 会话：sqlite 持久化，支持多会话（切换 / 重命名 / 删除），标题自动取第一条消息
 - 执行过程：工具名、参数、返回与耗时在右栏时间线实时展开，区分 LOCAL / MCP
@@ -66,15 +66,23 @@ agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
 │   ├── fs.py          #   文件系统：list / read / write / search（沙箱根目录）
 │   └── sqlite.py      #   SQLite 只读：list_tables / describe_table / query
 ├── skills.py          # Skill 库：发现 + 摘要注入 + load_skill 工具
-└── skills/            # 技能文档（每个目录一个 SKILL.md）
-├── tests_mcp_server.py  # 服务端测试：stdio 传输（in-process + 真实子进程）
-├── tests_mcp_sse.py   # 服务端测试：SSE 传输（真起 uvicorn + 并发 + Host/Origin 校验）
-└── tests_mcp_client.py  # 客户端测试：连接生命周期、错误信息、配置合并
+├── a2a_protocol.py    # A2A v1.0 协议层：数据结构 / 状态机 / StreamResponse / AgentCard
+├── a2a_server.py      # A2A 任务执行器：run_agent 事件 -> Task 状态与产物
+├── a2a_client.py      # A2A v1.0 参考客户端（只用标准库，可当接入示例）
+├── architecture.py    # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
+├── skills/            # 技能文档（每个目录一个 SKILL.md）
+└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react
 chat/                  # Django 层
 ├── views.py           # 页面 / 会话 / 工具 / 配置 / 历史 / 聊天流 / MCP 服务管理 端点
+├── a2a_views.py       # A2A 端点：AgentCard / 连接指南 / JSON-RPC / SSE
+├── urls.py            # 路由表
 ├── models.py          # ChatSession + ChatMessage + LLMConfig + MCPServerConfig
 ├── crypto.py          # API Key 对称加密（Fernet）
-├── templates/chat/index.html   # 页面骨架（三段式：左栏 / 中栏 / 右栏）
+├── tests_a2a.py       # A2A 测试：协议层 / 状态机 / 参考客户端
+├── templates/chat/
+│   ├── index.html     #   页面骨架（三段式：左栏 / 中栏 / 右栏）
+│   ├── mcp.html       #   MCP 管理页
+│   └── architecture.html  # 架构图页
 └── static/chat/       # 前端资源，按职责拆开
     ├── css/app.css    #   主题令牌 + 布局（CSS 变量 + 响应式抽屉）
     └── js/
@@ -83,6 +91,8 @@ chat/                  # Django 层
         ├── trace.js   #   右栏执行过程：实时时间线 + 历史回放 + 统计
         ├── sessions.js#   左栏会话列表：切换 / 新建 / 重命名 / 删除
         ├── chat.js    #   中栏对话：SSE 事件 -> 文本与过程
+        ├── mcp.js     #   MCP 管理页交互
+        ├── architecture.js  # 架构图渲染
         └── settings.js#   设置抽屉：LLM / MCP 服务 / 可用工具
 ```
 
@@ -332,46 +342,131 @@ description 要写「什么时候用」，不是「是什么」——模型只�
 
 MCP 是「agent 用工具」，A2A 是「agent 找 agent」。本项目两边都做了：
 
-| | MCP（已有） | A2A（本次） |
+| | MCP（已有） | A2A（已有） |
 |---|---|---|
 | 对外提供 | 一组工具函数 | 一个完整的 agent |
 | 调用形态 | 一次一个调用，无状态 | Task 有生命周期，可多轮、可取消 |
 | 返回 | 文本 | 状态 + 消息历史 + artifacts |
 | 发现 | 工具清单 | `AgentCard`（技能、能力、输入输出模式） |
 
+实现的是 **A2A v1.0**（`protocolVersion: "1.0"`），只做 JSONRPC 绑定。
+v1.0 相对 0.2.5 是破坏性变更，**旧客户端不能直接用**：
+
+| | 0.2.5（旧） | 1.0（当前） |
+|---|---|---|
+| 方法名 | `message/send` | `SendMessage` |
+| 判别字段 | `{"kind":"text","text":…}` | `{"text":…}`（成员名即类型） |
+| 任务状态 | `completed` | `TASK_STATE_COMPLETED` |
+| 消息角色 | `agent` | `ROLE_AGENT` |
+| 流事件 | `{"kind":"status-update", "final":true}` | `{"statusUpdate":{…}}`，无 `final` |
+| 流事件信封 | 裸事件 | 每条 `data:` 是完整 JSON-RPC 响应 |
+| 过程信息 | 单独发 `message` 事件 | 挂在 `statusUpdate.status.message` 上 |
+| 卡片 | 顶层 `protocolVersion` / `url` | `supportedInterfaces[]` 里各自声明 |
+| 错误详情 | 任意 `data` | `data` 数组，每项带 `@type`（`google.rpc.ErrorInfo`） |
+
 ### 端点
 
 ```bash
-curl http://127.0.0.1:3000/agent-card.json      # 能力发现
-curl http://127.0.0.1:3000/.well-known/agent-card.json   # 302 到上面那个
+curl http://127.0.0.1:8000/agent-card.json              # 能力发现
+curl http://127.0.0.1:8000/.well-known/agent-card.json # 302 到上面那个
+curl http://127.0.0.1:8000/a2a/guide                   # 怎么连我（机器可读）
 ```
 
-JSON-RPC 端点 `POST /a2a`，方法名同时接受两代写法：
+卡片里的 `documentationUrl` 就指向 `/a2a/guide`：它把方法名、JSON-RPC 信封、
+SSE 形态、版本头、未实现的方法、`contextId` 语义全部写死成 JSON，
+客户端作者不用再翻规范。CI 里有一条测试盯着"指南写的版本必须等于协议层版本"。
 
-| 方法 | 说明 |
-|---|---|
-| `message/send` / `SendMessage` | 发消息，阻塞到终态（可用 `returnImmediately` 立即返回） |
-| `message/stream` / `SendStreamingMessage` | 同上但走 SSE，推送 `task` / `status-update` / `message` / `artifact-update` |
-| `tasks/get` / `GetTask` | 查任务状态与历史 |
-| `tasks/list` | 按 contextId 列任务 |
-| `tasks/cancel` / `CancelTask` | 取消（只置标记，由执行循环在迭代边界退出，不强杀线程） |
+### JSON-RPC 方法（v1.0 方法名）
 
 ```bash
-curl -X POST http://127.0.0.1:3000/a2a -H 'Content-Type: application/json' -d '{
-  "jsonrpc": "2.0", "id": 1, "method": "message/send",
-  "params": {"contextId": "demo", "message": {"messageId": "m1", "role": "user",
-             "parts": [{"kind": "text", "text": "现在几点了？"}]}}
+curl -X POST http://127.0.0.1:8000/a2a \
+  -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+  "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
+             "contextId": "demo",
+             "parts": [{"text": "现在几点了？"}]}}
 }'
 ```
 
-### 三个实现要点
+| 方法 | 说明 |
+|---|---|
+| `SendMessage` | 发消息，阻塞到终态（`returnImmediately` 可立即返回） |
+| `SendStreamingMessage` | 同上但走 SSE，推送 `task` / `statusUpdate` / `artifactUpdate` |
+| `GetTask` | 查任务状态、历史与 artifacts（`historyLength` 缺省不限，0 时省略该字段） |
+| `ListTasks` | 按 `contextId` / `status` 过滤，游标分页（`pageSize` ≤ 100，返回 `nextPageToken`）；`includeArtifacts` 默认 false，此时 `artifacts` 字段整体省略 |
+| `CancelTask` | 取消（只置标记，由执行循环在迭代边界退出，不强杀线程） |
+
+多轮靠 `contextId`：同一个 `contextId` 会带上历史，开一个**新** Task。
+`message.taskId` 本服务不支持（报 `-32004` 并提示改用 `contextId`）——
+一个 Task 对应一次完整的 `run_agent`，没有中断后续写的语义，假装支持反而会丢上下文。
+
+未实现的方法会明确报错，不会假装成功，也不会退化成 `-32601`：
+
+| 调用 | 返回 | 为什么不是 `-32601` |
+|---|---|---|
+| `SubscribeToTask` | `-32004` | 方法存在，只是这一项操作没实现 |
+| `*PushNotificationConfig*`（4 个） | `-32003` | 卡片声明 `pushNotifications: false`，规范要求的就是这个码 |
+| `GetExtendedAgentCard` | `-32004` | 卡片刻意声明 `extendedAgentCard: false`；`-32007` 只用于「声明了支持但没配置」 |
+
+发 `A2A-Version` 头不是可选项：版本主号不匹配时返回 `-32009 VersionNotSupportedError`
+（错误里回显客户端自己的 `id`）；不带头则按 1.0 处理（宽松，兼容最小客户端）。
+
+### 八个实现要点
 
 1. **contextId = ChatSession**：外部 agent 的对话会落进本项目的会话表，
    所以能在页面上看到并接着聊，不是另开一套存储。
 2. **后台线程执行**：`run_agent` 是同步生成器，一次要跑十几秒。直接放请求线程里
-   会让 `tasks/get` 被堵住，所以每个任务起一个线程，主线程只负责状态与流式输出。
-3. **失败必须可见**：模型报错时任务进入 `failed`，原因写进 `history`，
+   会让 `GetTask` 被堵住，所以每个任务起一个线程，主线程只负责状态与流式输出。
+3. **失败必须可见**：模型报错时任务进入 `TASK_STATE_FAILED`，原因写进 `history`，
    客户端能从 `status.message` 读到，绝不会出现"卡在 working"。
+4. **流式也留产物**：推过的 artifact 用游标记位置，**不删** `task.artifacts`。
+   早先的写法是推完就清空，导致流式任务结束后 `GetTask` 永远返回空 artifacts
+   （非流式却正常）——数据丢失，测试现在专门盯着这条。
+   另外 artifact 必须排在终态 `statusUpdate` **之前**：v1.0 没有 `final`，
+   客户端收到终态就关流，顺序反了答案就丢了。
+5. **过程信息走 `status.message`，不发裸 `message` 事件**：官方 `a2a-sdk`
+   的 `_process_stream` 里写着 `if HasField('message'): return` ——
+   收到 message 就认为流结束，把答案一起丢掉。规范也明确
+   「Messages SHOULD NOT be used to deliver task outputs」。
+   答案只走 artifact，工具调用过程挂在 `statusUpdate.status.message` 上。
+6. **能力声明与错误码要一致**：卡片写 `pushNotifications: false`，
+   相关四个方法就必须回 `-32003`；写 `extendedAgentCard: false`，
+   `GetExtendedAgentCard` 就必须回 `-32004`。都回 `-32601 方法不存在`
+   是错的——方法存在，只是这个 agent 不支持，客户端据此做的降级会走错分支。
+7. **`status.timestamp` 是状态变化时刻，不是读取时刻**：早先每次 `to_dict()`
+   都现取 `now()`，同一个任务连查两次时间戳都在往前跳，客户端无法据此判断
+   "有没有更新"，`ListTasks` 按它排序也失去意义。
+8. **读数据库要在请求线程**：后台执行线程去读 MCP 配置会撞 sqlite 写锁
+   （`database table is locked`）。`TaskRunner.start()` 接 `mcp_specs` 参数，
+   配置在请求线程读好再传进去，建连（spawn 子进程，慢的部分）仍留给后台线程。
+
+### 互操作性验证（官方 SDK）
+
+格式对没对，只有官方实现说了算。用 `a2a-sdk==1.3.0` 实测过两条路径：
+
+```python
+import httpx
+from google.protobuf import json_format
+from a2a.client import ClientFactory, ClientConfig
+from a2a.types import AgentCard, SendMessageRequest, Part, Role
+
+raw = httpx.get("http://127.0.0.1:8000/agent-card.json").json()
+card = AgentCard(); json_format.ParseDict(raw, card)      # ProtoJSON 解析
+cfg = ClientConfig(streaming=True, httpx_client=httpx.AsyncClient(timeout=180.0))
+client = ClientFactory(config=cfg).create(card)
+
+req = SendMessageRequest()
+req.message.message_id = "m1"
+req.message.role = Role.ROLE_USER
+req.message.parts.append(Part(text="计算 (3+5)*7，只回数字"))
+```
+
+实测结果：`task → status_update(过程) ×2 → artifact_update → status_update(终态)`，
+答案 `56` 正确解析；非流式走 `SendMessage` 也正常（`artifacts: ['42']`）。
+
+两个坑记在这儿：`AgentCard(**raw)` 不行（那是 protobuf 原生构造器，要蛇形键），
+必须走 `json_format.ParseDict`；SDK 默认 httpx 超时很短，任务要跑十几秒就得
+自己传 `httpx_client`。
 
 ## 本地 MCP 服务（内置）
 
@@ -481,7 +576,9 @@ Base URL 不带 `/v1` 会自动补全。需注意：**模型必须支持 functio
 - MCP 自动重连（管理页可手动检测状态，但对话连接失败后不会自动重试）
 - A2A 认证（当前 AgentCard 未声明 securitySchemes，本地服务默认无鉴权）
 - A2A 任务持久化（当前任务存内存，重启丢失；只有对话落了 ChatSession）
-- A2A 推送通知（`pushNotifications: false`，未实现 webhook）
+- A2A 推送通知（`capabilities.pushNotifications: false`，未实现 webhook）
+- A2A 流重订阅（未实现 `SubscribeToTask`，流断了只能 `GetTask` 轮询）
+- A2A 其他绑定（只做 JSONRPC；gRPC 与 HTTP+JSON 未实现）
 - Skill 的可执行脚本（当前纯文档，避免引入任意代码执行面）
 - MCP 工具审批（外部服务可执行任意本地命令，当前默认信任配置者）
 
@@ -553,7 +650,9 @@ python manage.py test chat.tests.ArchitectureDataTest
 | 改架构图内容 | 只改 `agent_engine/architecture.py`；渲染在 `js/architecture.js` |
 | 改架构图样式 | `css/architecture.css` |
 | 加一套主题 | `app.css` 复制一组变量 + `index.html` 里加一张 `.theme-card` + `settings.js` 的 `THEMES` |
-| 改 A2A 协议行为 | `agent_engine/a2a_protocol.py`（数据结构）与 `chat/a2a_views.py`（端点） |
+| 改 A2A 协议行为 | `agent_engine/a2a_protocol.py`（数据结构 / 线格式）与 `chat/a2a_views.py`（端点） |
+| 改「怎么连我」的说明 | `a2a_protocol.build_connection_guide()`（`/a2a/guide` 与卡片 `documentationUrl` 同源） |
+| 验证外部能否连上 | `python -m agent_engine.a2a_client "现在几点了？"` |
 | 加一个 Skill | `skills/<目录>/SKILL.md`，无需改代码 |
 | 加一个本地 MCP 服务 | 在 `agent_engine/mcp_servers/` 新建模块，在 `mcp_servers/__init__.py` 登记 |
 

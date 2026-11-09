@@ -97,9 +97,16 @@ class TaskRunner:
 
     # ---------- 启动 ----------
 
-    def start(self, task: proto.A2ATask, user_text: str, history: list[dict] | None = None) -> threading.Thread:
+    def start(self, task: proto.A2ATask, user_text: str, history: list[dict] | None = None,
+              mcp_specs: list | None = None) -> threading.Thread:
+        """起后台线程跑任务。
+
+        mcp_specs 要在**调用线程**里读好再传进来：MCP 配置存在数据库里，
+        而 sqlite 在另一个线程里读会撞上写锁（表现为 database table is locked）。
+        建连（spawn 子进程）仍然放在后台线程做，那才是慢的部分。
+        """
         thread = threading.Thread(
-            target=self._run, args=(task, user_text, history or []),
+            target=self._run, args=(task, user_text, history or [], mcp_specs),
             daemon=True, name=f"a2a-{task.task_id}",
         )
         with self._lock:
@@ -109,7 +116,8 @@ class TaskRunner:
 
     # ---------- 执行 ----------
 
-    def _run(self, task: proto.A2ATask, user_text: str, history: list[dict]) -> None:
+    def _run(self, task: proto.A2ATask, user_text: str, history: list[dict],
+             mcp_specs: list | None = None) -> None:
         hub = None
         try:
             task.set_state(proto.WORKING)
@@ -117,7 +125,8 @@ class TaskRunner:
             self._persist({"role": "user", "content": user_text})
 
             if self._mcp_hub_factory is not None:
-                hub = self._mcp_hub_factory()
+                hub = (self._mcp_hub_factory(mcp_specs) if mcp_specs is not None
+                       else self._mcp_hub_factory())
 
             answer_parts: list[str] = []
             for event in run_agent(messages, self.llm_config, mcp_hub=hub):
@@ -154,9 +163,13 @@ class TaskRunner:
                     answer = event.get("content") or "".join(answer_parts)
                     self._persist({"role": "assistant", "content": answer})
                     if answer:
+                        # 答案只走 artifact。规范：「Messages SHOULD NOT be used to
+                        # deliver task outputs」——再往 history 塞一条同文消息，
+                        # 流式时会被当成过程消息重复推送一次（实测出现过）。
                         task.artifacts.append(proto.artifact_from_text(answer))
-                    task.history.append(proto.agent_message(
-                        answer or "（无输出）", task_id=task.task_id, context_id=task.context_id))
+                    else:
+                        task.history.append(proto.agent_message(
+                            "（无输出）", task_id=task.task_id, context_id=task.context_id))
                     task.set_state(proto.COMPLETED)
                     return
 
@@ -194,3 +207,15 @@ class TaskRunner:
                 return task
             time.sleep(poll)
         return task
+
+    def join_all(self, timeout: float = 30.0) -> None:
+        """等所有在跑的执行线程结束。
+
+        用于测试收尾：`returnImmediately` 的任务会脱离请求继续写库，
+        若此时测试库开始 flush，就会撞成 "database table is locked"。
+        """
+        with self._lock:
+            threads = list(self._threads.values())
+        deadline = time.time() + timeout
+        for thread in threads:
+            thread.join(timeout=max(0.0, deadline - time.time()))

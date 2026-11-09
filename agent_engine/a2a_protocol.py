@@ -6,46 +6,90 @@
 - MCP：一个调用一个函数，无状态，返回文本
 - A2A：一个 **Task** 有生命周期，可多轮、可取消、有产物（artifact）
 
-这里按 A2A v0.2.5 的线上格式实现（JSON-RPC 方法名 `message/send` 等），
-同时兼容 v1.0 草案的驼峰方法名（`SendMessage`），因为两类客户端都在用。
+这里按 **A2A v1.0** 的线格式实现。v1.0 相对 v0.2.5 是破坏性变更，本文件
+刻意不复刻旧格式，理由见每一处注释：
+
+1. 去掉 `kind` 判别字段：Part 与流事件都改成"成员名即类型"
+   （`{"text": "..."}`、`{"statusUpdate": {...}}`）
+2. 枚举改 SCREAMING_SNAKE_CASE：`TASK_STATE_COMPLETED`、`ROLE_AGENT`
+3. 流事件去掉 `final`：终态由"客户端收到终态就关流"表达
+4. AgentCard：`protocolVersion` 下沉到 `supportedInterfaces[].protocolVersion`
+5. 方法名 PascalCase：`SendMessage` / `GetTask` / `ListTasks` / `CancelTask`
+6. 错误 data 改用 google.rpc.ErrorInfo 形态（带 `@type`）
 """
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-PROTOCOL_VERSION = "0.2.5"
+# 本服务对外的协议版本。语义版本 Major.Minor 是 A2A-Version 头的格式。
+PROTOCOL_VERSION = "1.0"
+PROTOCOL_MAJOR_MINOR = "1.0"
 
-# Task 状态机（v0.2.5 是小写字符串；v1.0 的 proto 用 TASK_STATE_* 枚举）
-SUBMITTED = "submitted"
-WORKING = "working"
-COMPLETED = "completed"
-FAILED = "failed"
-CANCELED = "canceled"
-INPUT_REQUIRED = "input-required"
-REJECTED = "rejected"
-AUTH_REQUIRED = "auth-required"
+# Task 状态机（v1.0 用 ProtoJSON 的 SCREAMING_SNAKE_CASE）
+TASK_STATE_UNSPECIFIED = "TASK_STATE_UNSPECIFIED"
+SUBMITTED = "TASK_STATE_SUBMITTED"
+WORKING = "TASK_STATE_WORKING"
+COMPLETED = "TASK_STATE_COMPLETED"
+FAILED = "TASK_STATE_FAILED"
+CANCELED = "TASK_STATE_CANCELED"
+INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
+REJECTED = "TASK_STATE_REJECTED"
+AUTH_REQUIRED = "TASK_STATE_AUTH_REQUIRED"
 
 TERMINAL_STATES = {COMPLETED, FAILED, CANCELED, REJECTED}
 INTERRUPTED_STATES = {INPUT_REQUIRED, AUTH_REQUIRED}
+ALL_STATES = {
+    TASK_STATE_UNSPECIFIED, SUBMITTED, WORKING, COMPLETED,
+    FAILED, CANCELED, INPUT_REQUIRED, REJECTED, AUTH_REQUIRED,
+}
 
-# v1.0 客户端可能用这些名字调用；映射到内部的一致行为
+# Role 枚举
+ROLE_USER = "ROLE_USER"
+ROLE_AGENT = "ROLE_AGENT"
+
+# v1.0 只有 PascalCase 一套方法名。旧名（message/send 等）在 v1.0 里已不是
+# 合法方法名，这里保留映射只是为了让还在用 v0.2.5 客户端的人拿到一条
+# 可读的报错，而不是冷冰冰的 -32601。
 METHOD_ALIASES = {
-    "message/send": "message/send",
-    "SendMessage": "message/send",
-    "message/stream": "message/stream",
-    "SendStreamingMessage": "message/stream",
-    "tasks/get": "tasks/get",
-    "GetTask": "tasks/get",
-    "tasks/list": "tasks/list",
-    "ListTasks": "tasks/list",
-    "tasks/cancel": "tasks/cancel",
-    "CancelTask": "tasks/cancel",
+    "SendMessage": "SendMessage",
+    "SendStreamingMessage": "SendStreamingMessage",
+    "GetTask": "GetTask",
+    "ListTasks": "ListTasks",
+    "CancelTask": "CancelTask",
+    "SubscribeToTask": "SubscribeToTask",
+    # 下面这些本服务不实现，但**必须**认识方法名：不认识就会退化成
+    # -32601 MethodNotFound，而规范要求按能力声明报 -32003 / -32004。
+    "CreateTaskPushNotificationConfig": "CreateTaskPushNotificationConfig",
+    "GetTaskPushNotificationConfig": "GetTaskPushNotificationConfig",
+    "ListTaskPushNotificationConfigs": "ListTaskPushNotificationConfigs",
+    "DeleteTaskPushNotificationConfig": "DeleteTaskPushNotificationConfig",
+    "GetExtendedAgentCard": "GetExtendedAgentCard",
+}
+
+# 推送通知配置相关的四个方法（卡片刻意声明 pushNotifications=false）
+PUSH_NOTIFICATION_METHODS = frozenset({
+    "CreateTaskPushNotificationConfig",
+    "GetTaskPushNotificationConfig",
+    "ListTaskPushNotificationConfigs",
+    "DeleteTaskPushNotificationConfig",
+})
+
+# 旧方法名 → 新方法名，用于给出迁移提示
+LEGACY_METHODS = {
+    "message/send": "SendMessage",
+    "message/stream": "SendStreamingMessage",
+    "tasks/get": "GetTask",
+    "tasks/list": "ListTasks",
+    "tasks/cancel": "CancelTask",
+    "tasks/resubscribe": "SubscribeToTask",
 }
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    """ISO 8601，带毫秒（v1.0 要求毫秒精度）。"""
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
 
 
 def new_id(prefix: str) -> str:
@@ -71,55 +115,85 @@ class A2ATask:
     # 取消标记：执行线程只检查这个布尔值，不强行杀线程
     cancel_requested: bool = False
     error: str = ""
+    # 状态时间戳：必须是"状态最后一次变化"的时间，不是"这次读取"的时间。
+    # 早先在 to_dict 里现取 now()，导致同一个任务每次 GetTask 的 timestamp
+    # 都在往前走，客户端无法用它判断是否真有更新（规范也用它排序 ListTasks）。
+    status_timestamp: str = field(default_factory=now_iso)
 
     def set_state(self, state: str, message: dict | None = None) -> None:
         self.state = state
         self.status_message = message
         self.updated_at = time.time()
+        self.status_timestamp = now_iso()
 
     @property
     def terminal(self) -> bool:
         return self.state in TERMINAL_STATES
 
-    def to_dict(self, history_length: int | None = None) -> dict:
+    def to_dict(self, history_length: int | None = None, include_artifacts: bool = True) -> dict:
         history = self.history
         if history_length is not None:
+            # v1.0 §3.2.4：0 表示不要 history（字段 SHOULD 省略）
             history = history[-history_length:] if history_length > 0 else []
-        status = {"state": self.state, "timestamp": now_iso()}
+        status = {"state": self.state, "timestamp": self.status_timestamp}
         if self.status_message:
             status["message"] = self.status_message
-        return {
+        data = {
             "id": self.task_id,
             "contextId": self.context_id,
             "status": status,
-            "artifacts": self.artifacts,
             "history": history,
             "metadata": {"project": "agent-ybh", "protocol": PROTOCOL_VERSION},
         }
+        # v1.0 §3.1.4：ListTasks 在 includeArtifacts=false 时**必须整字段省略**，
+        # 不能给空数组。GetTask / SendMessage 没有这个开关，总是带 artifacts。
+        if include_artifacts:
+            data["artifacts"] = self.artifacts
+        if history_length == 0:
+            data.pop("history")
+        return data
 
 
 # ---------------------------------------------------------------------------
-# Message / Part 构造
+# Message / Part 构造（v1.0：无 kind，成员名即类型）
 # ---------------------------------------------------------------------------
 
 def text_part(text: str) -> dict:
-    return {"kind": "text", "text": text}
+    return {"text": text}
+
+
+def data_part(data) -> dict:
+    return {"data": data, "mediaType": "application/json"}
 
 
 def agent_message(text: str, *, task_id: str, context_id: str, message_id: str | None = None) -> dict:
     return {
-        "kind": "message",
         "messageId": message_id or new_id("msg"),
-        "role": "agent",
+        "role": ROLE_AGENT,
         "parts": [text_part(text)],
         "taskId": task_id,
         "contextId": context_id,
     }
 
 
+def user_message(text: str, *, context_id: str | None = None,
+                 task_id: str | None = None, message_id: str | None = None) -> dict:
+    msg = {
+        "messageId": message_id or new_id("msg"),
+        "role": ROLE_USER,
+        "parts": [text_part(text)],
+    }
+    if context_id:
+        msg["contextId"] = context_id
+    if task_id:
+        msg["taskId"] = task_id
+    return msg
+
+
 def extract_text(message: dict) -> str:
     """从 A2A Message 里取出纯文本；支持 text / data 两类 part。
 
+    v1.0 没有 `kind`，靠成员存在性判别：有 `text` 就是文本，有 `data` 就是结构化。
     只取文字是有意的：本项目的能力都吃文本输入，文件与结构化输入
     目前没有语义化的处理方式，强行接受反而会误导调用方。
     """
@@ -128,14 +202,24 @@ def extract_text(message: dict) -> str:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        if part.get("kind") == "text" or "text" in part:
+        if part.get("text") is not None:
             text = part.get("text")
             if text:
                 chunks.append(str(text))
-        elif part.get("kind") == "data" and part.get("data") is not None:
+        elif part.get("data") is not None:
             import json
             chunks.append(json.dumps(part["data"], ensure_ascii=False))
+        elif part.get("raw") is not None or part.get("url") is not None:
+            # v1.0 的文件 part：本项目不处理文件内容，但要让调用方知道被忽略了
+            chunks.append(f"[未处理的文件 part：{part.get('filename') or part.get('url') or 'raw'}]")
     return "\n".join(chunks).strip()
+
+
+def has_non_text_parts(message: dict) -> bool:
+    for part in message.get("parts") or []:
+        if isinstance(part, dict) and (part.get("raw") is not None or part.get("url") is not None):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -153,46 +237,96 @@ def rpc_error(request_id, code: int, message: str, data=None) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
+def error_info(reason: str, domain: str = "a2a-protocol.org", metadata: dict | None = None) -> dict:
+    """v1.0 的错误详情：data 数组里每个对象必须带 `@type`。"""
+    info = {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": reason,
+        "domain": domain,
+    }
+    if metadata:
+        info["metadata"] = metadata
+    return info
+
+
+def bad_request(violations: list[dict]) -> dict:
+    return {
+        "@type": "type.googleapis.com/google.rpc.BadRequest",
+        "fieldViolations": violations,
+    }
+
+
 # 常用错误码：-32602 参数问题，-32601 方法不存在，-32603 内部错误
 ERROR_PARSE = -32700
 ERROR_INVALID_REQUEST = -32600
 ERROR_METHOD_NOT_FOUND = -32601
 ERROR_INVALID_PARAMS = -32602
 ERROR_INTERNAL = -32603
+# A2A 专有错误码（v1.0 §5.4 映射表）
 ERROR_TASK_NOT_FOUND = -32001
 ERROR_TASK_NOT_CANCELABLE = -32002
+ERROR_PUSH_NOT_SUPPORTED = -32003
+ERROR_UNSUPPORTED_OPERATION = -32004
+ERROR_CONTENT_TYPE_NOT_SUPPORTED = -32005
+ERROR_INVALID_AGENT_RESPONSE = -32006
+ERROR_EXTENDED_CARD_NOT_CONFIGURED = -32007
+ERROR_EXTENSION_SUPPORT_REQUIRED = -32008
+ERROR_VERSION_NOT_SUPPORTED = -32009
 
 
-def event_task(task: A2ATask, history_length: int | None = None) -> dict:
-    return {"kind": "task", "task": task.to_dict(history_length)}
+# ---------------------------------------------------------------------------
+# 流事件（v1.0：StreamResponse 包装，无 kind、无 final）
+# ---------------------------------------------------------------------------
+
+def stream_task(task: A2ATask, history_length: int | None = None) -> dict:
+    return {"task": task.to_dict(history_length)}
 
 
-def event_status(task: A2ATask, final: bool = False) -> dict:
-    payload = {
-        "kind": "status-update",
-        "taskId": task.task_id,
-        "contextId": task.context_id,
-        "status": {"state": task.state, "timestamp": now_iso()},
-        "final": final,
-    }
-    if task.status_message:
-        payload["status"]["message"] = task.status_message
-    return payload
+def stream_status(task: A2ATask, message: dict | None = None) -> dict:
+    """状态更新事件。
 
+    `message` 参数是**过程消息**的载体（"调用工具 calculate" 之类）。
+    v1.0 规范把这类信息归为 Status Messages —— 附在 status 上，
+    而不是另发一条 `message` 事件。原因见 a2a_views 里的注释：
+    官方 SDK 收到裸 `message` 事件就认为流结束。
 
-def event_artifact(task: A2ATask, artifact: dict, append: bool = False, last_chunk: bool = True) -> dict:
+    时间戳：带过程消息时是"这条消息产生的时刻"；不带消息（纯状态变化）
+    时复用任务自己的状态时间戳，与 GetTask 看到的完全一致。
+    """
+    timestamp = now_iso() if message is not None else task.status_timestamp
+    status = {"state": task.state, "timestamp": timestamp}
+    if message is not None:
+        status["message"] = message
+    elif task.status_message:
+        status["message"] = task.status_message
     return {
-        "kind": "artifact-update",
-        "taskId": task.task_id,
-        "contextId": task.context_id,
-        "artifact": artifact,
-        "append": append,
-        "lastChunk": last_chunk,
+        "statusUpdate": {
+            "taskId": task.task_id,
+            "contextId": task.context_id,
+            "status": status,
+        }
     }
 
 
-def event_message(message: dict) -> dict:
-    return {"kind": "message", "message": message}
+def stream_artifact(task: A2ATask, artifact: dict, append: bool = False, last_chunk: bool = True) -> dict:
+    return {
+        "artifactUpdate": {
+            "taskId": task.task_id,
+            "contextId": task.context_id,
+            "artifact": artifact,
+            "append": append,
+            "lastChunk": last_chunk,
+        }
+    }
+
+
+def stream_message(message: dict) -> dict:
+    return {"message": message}
+
+
+def is_terminal_status_event(payload: dict) -> bool:
+    update = payload.get("statusUpdate") or {}
+    return (update.get("status") or {}).get("state") in TERMINAL_STATES
 
 
 def artifact_from_text(text: str, name: str = "answer") -> dict:
@@ -204,12 +338,22 @@ def artifact_from_text(text: str, name: str = "answer") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Agent Card
+# Agent Card（v1.0 结构）
 # ---------------------------------------------------------------------------
 
-def build_agent_card(base_url: str, model_name: str = "", tool_names: list[str] | None = None) -> dict:
-    """生成 AgentCard。skills 描述"能做什么"，由工具清单推导，无需手写维护。"""
+def build_agent_card(base_url: str, model_name: str = "", tool_names: list[str] | None = None,
+                     documentation_url: str | None = None) -> dict:
+    """生成 AgentCard。skills 描述"能做什么"，由工具清单推导，无需手写维护。
+
+    v1.0 的卡片结构与 0.2.5 有三处硬差异，都照 proto 定义写：
+    - 顶层不再有 `protocolVersion` / `url` / `preferredTransport`，
+      统一由 `supportedInterfaces` 描述（第一项即首选）
+    - `capabilities.extendedAgentCard` 取代顶层 `supportsAuthenticatedExtendedCard`
+    - `stateTransitionHistory` 已被移除
+    """
     tool_names = tool_names or []
+    root = base_url.rstrip("/")
+
     skills = [
         {
             "id": "agentic-loop",
@@ -246,22 +390,157 @@ def build_agent_card(base_url: str, model_name: str = "", tool_names: list[str] 
         })
 
     card = {
-        "protocolVersion": PROTOCOL_VERSION,
         "name": "智能体 MVP",
         "description": "手写 Agentic Loop 的本地智能体：自带工具与 MCP 客户端，"
                        "能完成计算、取时间、受限文件读写与 SQLite 只读查询。",
-        "url": base_url.rstrip("/") + "/a2a",
         "version": "1.0.0",
+        "supportedInterfaces": [
+            {
+                "url": root + "/a2a",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": PROTOCOL_MAJOR_MINOR,
+            },
+        ],
         "capabilities": {
             "streaming": True,
             "pushNotifications": False,
-            "stateTransitionHistory": False,
+            "extendedAgentCard": False,
         },
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
         "skills": skills,
-        "supportsAuthenticatedExtendedCard": False,
     }
+    if documentation_url:
+        # v1.0 的 documentationUrl：告诉客户端去哪读"怎么连我"
+        card["documentationUrl"] = documentation_url
     if model_name:
         card["metadata"] = {"model": model_name}
     return card
+
+
+def build_connection_guide(base_url: str) -> dict:
+    """「怎么规范地连上我」——机器可读 + 人可读。
+
+    卡片本身只声明能力，具体怎么调用（方法名、信封、SSE 形态、版本头）
+    散在规范里，客户端作者要翻半天。这里把本项目实际支持的那一小撮
+    整理成一份可直接照抄的说明书。
+    """
+    root = base_url.rstrip("/")
+    return {
+        "protocolVersion": PROTOCOL_VERSION,
+        "endpoints": {
+            "agentCard": root + "/agent-card.json",
+            "agentCardWellKnown": root + "/.well-known/agent-card.json",
+            "rpc": root + "/a2a",
+        },
+        "transport": {
+            "binding": "JSONRPC",
+            "httpMethod": "POST",
+            "contentType": "application/json",
+            "note": "JSON-RPC 2.0 信封；GET /a2a 返回 405，用于提示用 POST。",
+        },
+        "requiredHeaders": {
+            "Content-Type": "application/json",
+            "A2A-Version": PROTOCOL_MAJOR_MINOR,
+        },
+        "optionalHeaders": {
+            "A2A-Extensions": "逗号分隔的扩展 URI；本服务未实现任何扩展，可省略。",
+        },
+        "methods": [
+            {
+                "method": "SendMessage",
+                "blocking": True,
+                "params": {
+                    "message": {
+                        "messageId": "<string>",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "<你的问题>"}],
+                    },
+                    "configuration": {"returnImmediately": False},
+                },
+                "returns": "SendMessageResponse：{task} 或 {message}",
+                "notes": "默认阻塞到终态（completed / failed / canceled / rejected）。",
+            },
+            {
+                "method": "SendStreamingMessage",
+                "blocking": False,
+                "params": "同 SendMessage",
+                "returns": "text/event-stream，每条 data 是一个完整 JSON-RPC 响应，"
+                           "result 形如 {task} / {message} / {statusUpdate} / {artifactUpdate}",
+                "notes": "流在终态 statusUpdate 之后由服务端关闭；不再有 final 字段。",
+            },
+            {
+                "method": "GetTask",
+                "params": {"id": "<taskId>", "historyLength": 10},
+                "returns": "Task",
+                "notes": "historyLength 缺省不限；0 表示不要 history（字段省略）。",
+            },
+            {
+                "method": "ListTasks",
+                "params": {"contextId": "<可选>", "status": "<可选 TaskState>",
+                           "pageSize": 20, "pageToken": "<可选游标>",
+                           "historyLength": 10, "includeArtifacts": False},
+                "returns": "ListTasksResponse：{tasks, nextPageToken, pageSize, totalSize}",
+                "notes": "游标分页，pageSize 上限 100，默认 50；"
+                         "includeArtifacts 默认 false，此时每个 Task 里 artifacts 字段整体省略。",
+            },
+            {
+                "method": "CancelTask",
+                "params": {"id": "<taskId>"},
+                "returns": "Task",
+                "notes": "只置取消标记，由执行循环在下一轮迭代边界退出；对终态任务返回 -32002。",
+            },
+        ],
+        "notSupported": {
+            "SubscribeToTask": "-32004 UnsupportedOperationError（未实现流重订阅）",
+            "CreateTaskPushNotificationConfig": "-32003 PushNotificationNotSupportedError",
+            "GetTaskPushNotificationConfig": "-32003",
+            "ListTaskPushNotificationConfigs": "-32003",
+            "DeleteTaskPushNotificationConfig": "-32003",
+            "GetExtendedAgentCard": "-32004 UnsupportedOperationError"
+                                    "（capabilities.extendedAgentCard = false）",
+            "gRPC / HTTP+JSON 绑定": "仅实现了 JSONRPC 绑定",
+        },
+        "semantics": {
+            "contextId": "映射到本项目的一个 ChatSession，同一 contextId 的第二轮会带上历史，"
+                         "可以在网页左栏看到并接着聊。",
+            "taskId": "本服务**不支持**在同一个任务内续写：message 上带 taskId 会报 -32004，"
+                      "并提示改用 contextId 开启新一轮（新任务，但历史随 contextId 带过去）。"
+                      "这是刻意的：一个 Task 对应一次完整的 run_agent，"
+                      "没有 interrupted 状态可中断后续写，假装支持反而会丢上下文。",
+            "taskState": "TASK_STATE_SUBMITTED / _WORKING / _COMPLETED / _FAILED / _CANCELED / "
+                         "_REJECTED，TASK_STATE_INPUT_REQUIRED 与 _AUTH_REQUIRED 已定义但未使用。",
+            "artifact": "最终答案是名为 answer 的 artifact；流式与非流式都会保留在任务上，"
+                        "之后仍可用 GetTask 取回。",
+            "errorShape": "error.data 是数组，每项带 @type（google.rpc.ErrorInfo / BadRequest）。",
+            "capabilities": "pushNotifications=false → 推送相关方法报 -32003；"
+                            "extendedAgentCard=false → GetExtendedAgentCard 报 -32004。"
+                            "这与「方法不存在」(-32601) 是两回事。",
+            "auth": "本地服务当前无鉴权，只监听 127.0.0.1。",
+        },
+        "quickstart": {
+            "curl": (
+                f"curl -X POST {root}/a2a"
+                " -H 'Content-Type: application/json'"
+                f" -H 'A2A-Version: {PROTOCOL_MAJOR_MINOR}'"
+                " -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"SendMessage\","
+                "\"params\":{\"message\":{\"messageId\":\"m1\",\"role\":\"ROLE_USER\","
+                "\"parts\":[{\"text\":\"现在几点了？\"}]}}}'"
+            ),
+            "python": (
+                "import httpx\n"
+                f"resp = httpx.post('{root}/a2a', json={{\n"
+                '    "jsonrpc": "2.0", "id": 1, "method": "SendMessage",\n'
+                '    "params": {"message": {"messageId": "m1", "role": "ROLE_USER",\n'
+                '               "parts": [{"text": "现在几点了？"}]}},\n'
+                f'}}, headers={{"A2A-Version": "{PROTOCOL_MAJOR_MINOR}"}}, timeout=180)\n'
+                "task = resp.json()[\"result\"][\"task\"]\n"
+                "print(task[\"status\"][\"state\"], task[\"artifacts\"][0][\"parts\"][0][\"text\"])"
+            ),
+        },
+        "versioning": {
+            "current": PROTOCOL_VERSION,
+            "header": "A2A-Version: Major.Minor；不支持的版本返回 -32009 VersionNotSupportedError",
+            "note": "显式发版本头是为了在协议升级后行为确定：本服务按 1.0 的语义解析请求。",
+        },
+    }
