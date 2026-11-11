@@ -75,6 +75,41 @@ class ThoughtHelperTest(unittest.TestCase):
         self.assertEqual(agent_mod._extract_thought("直接回答", ""), "")
         self.assertEqual(agent_mod._strip_thought_prefix("直接回答"), "直接回答")
 
+    # ---------- 第三条来源：调工具那一轮的正文本身就是思考 ----------
+
+    def test_plain_content_becomes_thought_when_calling_tool(self):
+        """普通模型不写 Thought: 前缀时，调工具那轮的正文仍是思考。
+
+        这是 ReAct 的语义：本轮要调工具，模型说的话就不是在回答用户，
+        而是"我打算怎么做"。早先只有 reasoning_content 和 Thought: 两条路，
+        普通模型因此永远产不出 thought，右栏的思考块时有时无。
+        """
+        thought, rest = agent_mod._resolve_thought(
+            "我会用计算工具来算这个表达式。", "", has_tool_calls=True)
+        self.assertEqual(thought, "我会用计算工具来算这个表达式。")
+        self.assertEqual(rest, "")
+
+    def test_plain_content_is_not_thought_without_tool_calls(self):
+        """没有工具调用时，正文是答案，绝不能当思考吞掉。"""
+        thought, rest = agent_mod._resolve_thought(
+            "答案是 56", "", has_tool_calls=False)
+        self.assertEqual(thought, "")
+        self.assertEqual(rest, "答案是 56")
+
+    def test_native_reasoning_keeps_content_intact(self):
+        """有 reasoning_content 时不从正文里摘东西——正文本来就不含思考。"""
+        thought, rest = agent_mod._resolve_thought(
+            "我来算一下", "原生思考", has_tool_calls=True)
+        self.assertEqual(thought, "原生思考")
+        self.assertEqual(rest, "我来算一下")
+
+    def test_prefix_keeps_the_rest_of_content(self):
+        """Thought: 前缀只摘前缀那一行，后半句留在正文里。"""
+        thought, rest = agent_mod._resolve_thought(
+            "Thought: 先看有哪些表。\n我来查", "", has_tool_calls=True)
+        self.assertEqual(thought, "先看有哪些表。")
+        self.assertEqual(rest, "我来查")
+
     def test_sanitize_removes_private_field(self):
         msg = {"role": "assistant", "content": "x", "tool_calls": [], "reasoning": "思考"}
         out = agent_mod._sanitize_for_llm(msg)
@@ -126,6 +161,76 @@ class ThoughtEventTest(unittest.TestCase):
         self.assertNotIn("thought", [e["type"] for e in events])
         self.assertEqual(events[-1]["type"], "done")
         self.assertEqual(events[-1]["content"], "你好")
+
+    def test_plain_model_text_emits_thought_and_retracts_it(self):
+        """端到端：不带 reasoning_content、不写前缀的模型也要有 thought。
+
+        场景：模型说了句"我会用计算工具"，同时请求调工具。
+        这句话应当变成 thought，并且标记 retract（中栏已流式显示过，要撤回）。
+        """
+        rounds = [
+            [_Chunk(_Delta(content="我会用计算工具来算这个表达式。",
+                           tool_calls=[_ToolCall(0, "c1", "calculate",
+                                                 '{"expression":"1+1"}')]))],
+            [_Chunk(_Delta(content="结果是 2"))],
+        ]
+        events = self._run(rounds)
+        types = [e["type"] for e in events]
+
+        thought = next(e for e in events if e["type"] == "thought")
+        self.assertEqual(thought["content"], "我会用计算工具来算这个表达式。")
+        self.assertTrue(thought["retract"], "这段文字已流进中栏，必须标记撤回")
+        self.assertEqual(thought["remaining"], "")
+        self.assertLess(types.index("thought"), types.index("tool_start"))
+
+        # 落库的 assistant 消息：思考存进私有字段，正文不再重复它
+        assistant = next(e for e in events
+                         if e["type"] == "message" and e["message"]["role"] == "assistant")
+        self.assertEqual(assistant["message"]["reasoning"], "我会用计算工具来算这个表达式。")
+        self.assertIsNone(assistant["message"]["content"])
+
+        # 最终回答不受影响
+        self.assertEqual(events[-1]["content"], "结果是 2")
+
+    def test_final_answer_never_marked_retract(self):
+        """没有工具调用的那一轮，正文是答案，不能带 retract。"""
+        rounds = [[_Chunk(_Delta(content="你好"))]]
+        events = self._run(rounds)
+        self.assertNotIn("thought", [e["type"] for e in events])
+        self.assertEqual(events[-1]["content"], "你好")
+
+    def test_silent_tool_call_gets_synthetic_thought(self):
+        """模型一个字不说就发工具调用时，补一条思考，不让右栏空着。
+
+        实测会遇到（同一模型不同温度下表现不同）：content 为 null，
+        直接吐 tool_calls。此时若不补，用户看到的是"凭空冒出一次工具调用"，
+        ReAct 的 Thought 环节就断了。
+        """
+        rounds = [
+            [_Chunk(_Delta(tool_calls=[_ToolCall(0, "c1", "calculate",
+                                                 '{"expression":"1+1"}')]))],
+            [_Chunk(_Delta(content="结果是 2"))],
+        ]
+        events = self._run(rounds)
+        thought = next(e for e in events if e["type"] == "thought")
+        self.assertTrue(thought["synthetic"])
+        self.assertIn("calculate", thought["content"])
+        self.assertFalse(thought["retract"], "补记的思考不是从正文来的，不该撤回正文")
+
+    def test_synthetic_thought_is_not_persisted_as_reasoning(self):
+        """补记的思考不能写进历史的 reasoning 字段。
+
+        否则历史回放会把它当成模型原话展示——那是伪造记录。
+        """
+        rounds = [
+            [_Chunk(_Delta(tool_calls=[_ToolCall(0, "c1", "calculate",
+                                                 '{"expression":"1+1"}')]))],
+            [_Chunk(_Delta(content="结果是 2"))],
+        ]
+        events = self._run(rounds)
+        assistant = next(e for e in events
+                         if e["type"] == "message" and e["message"]["role"] == "assistant")
+        self.assertNotIn("reasoning", assistant["message"])
 
 
 if __name__ == "__main__":

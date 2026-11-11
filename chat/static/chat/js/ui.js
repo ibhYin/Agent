@@ -96,6 +96,17 @@ const ui = (() => {
     bubble.classList.toggle("typing", !!on);
   }
 
+  // 气泡被清空后（例如正文其实是思考、被撤回了）整行一起移除，
+  // 否则会留下一个只有头像和 "AGENT" 的空壳气泡。
+  function dropIfEmpty(bubble) {
+    if (!bubble) return false;
+    if ((bubble.__raw || "").trim() !== "") return false;
+    if (bubble.textContent.trim() !== "") return false;
+    const row = bubble.closest(".msg");
+    if (row) row.remove();
+    return true;
+  }
+
   // ---------- 轻量 Markdown ----------
   // 只支持对话里最常见的两种：**加粗** 与 `代码`。
   // 先整体转义，再插入固定标签，避免模型输出里的 HTML 被执行。
@@ -249,6 +260,7 @@ const ui = (() => {
     setTyping,
     setRich,
     appendRich,
+    dropIfEmpty,
     clearMessages,
     toast,
     relativeTime,

@@ -131,14 +131,31 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 if tc.function and tc.function.arguments:
                     entry["arguments"] += tc.function.arguments
 
-        # 思考 = 原生 reasoning_content，否则从正文里解析 "Thought:" 前缀
+        # 思考 = 原生 reasoning_content / "Thought:" 前缀 / 调工具那一轮正文本身
         full_content = "".join(content_parts)
         full_reasoning = "".join(reasoning_parts)
-        thought = _extract_thought(full_content, full_reasoning)
+        thought, content_after = _resolve_thought(
+            full_content, full_reasoning, bool(tool_calls))
+
+        # 模型一个字没说就发了工具调用：补一条，别让右栏空着。
+        # synthetic 标记让前端能区分"模型原话"与"系统补记"。
+        synthetic = False
+        if not thought and tool_calls:
+            thought = _fallback_thought([tc["name"] for tc in tool_calls.values()])
+            content_after = full_content
+            synthetic = True
+
+        # 正文是否要把这段文字从回答里摘走。摘走意味着中栏刚才已经流式
+        # 显示过的这段文字需要撤回——它不是答案，是思考。
+        # 补记的思考不是从正文来的，永远不撤回。
+        retract = (not synthetic) and thought != "" and content_after != full_content
+
         if thought:
-            # 从正文里剥掉被解析走的 Thought 段，避免它重复出现在最终回答里
-            content_parts = [_strip_thought_prefix(full_content)]
-            yield {"type": "thought", "content": thought}
+            # remaining：撤回后中栏应当保留的内容。纯思考场景为空串，
+            # 形如 "Thought: 先算一下\n我来计算" 的场景则保留后半句。
+            yield {"type": "thought", "content": thought, "synthetic": synthetic,
+                   "retract": retract, "remaining": content_after if retract else None}
+            content_parts = [content_after]
 
         # ---------- 第 3 步：判断本轮结果 ----------
         if not tool_calls:
@@ -160,9 +177,12 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 for tc in tool_calls.values()
             ],
         }
-        if thought:
+        if thought and not synthetic:
             # 思考也落进历史，供历史回放时在右栏重建；这是本项目的私有字段，
             # 发送前会剥掉（见 _sanitize_for_llm），模型只看到 content/tool_calls。
+            #
+            # 补记的思考（synthetic）**不落库**：那不是模型说过的话，
+            # 存进历史后历史回放会把它当成模型原话展示，属于伪造记录。
             assistant_message["reasoning"] = thought
         messages.append(assistant_message)
         yield {"type": "message", "message": assistant_message}
@@ -195,29 +215,71 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 _THOUGHT_PREFIX = re.compile(r"^\s*(?:Thought|思考)\s*[:：]\s*([^\n]+)")
 
 
-def _extract_thought(content: str, reasoning: str) -> str:
-    """取本轮思考。优先原生 reasoning_content，否则解析 Thought: 文本前缀。"""
+def _resolve_thought(content: str, reasoning: str, has_tool_calls: bool) -> tuple[str, str]:
+    """确定本轮思考，并返回 (thought, 剥离后的正文)。
+
+    三个来源，优先级从高到低：
+
+    1. **原生 reasoning_content**（DeepSeek-R1 / o1 等）。这是模型自己分离出来
+       的思考流，正文干净，不需要从 content 里摘除任何东西。
+    2. **"Thought:" 文本前缀**。模型显式按 ReAct 格式写，把它摘出来，
+       正文里不能重复出现。
+    3. **调工具那一轮的正文本身就是思考**（本轮的核心修正）。
+
+    第 3 条是 ReAct 的语义决定的：本轮既然要调用工具，模型说的话就**不是**
+    回答用户，而是"我打算怎么做"。早先只认前两条，结果普通模型（不带
+    reasoning_content、也不写 Thought: 前缀）永远产不出 thought，
+    右栏的思考块时有时无——取决于这次推理模型有没有吐 reasoning 字段。
+    """
     reasoning = (reasoning or "").strip()
     if reasoning:
-        return reasoning
-    if not content:
-        return ""
-    m = _THOUGHT_PREFIX.match(content)
-    if m:
-        text = m.group(1).strip()
-        if text:
-            return text
-    return ""
+        return reasoning, content
+
+    if content:
+        m = _THOUGHT_PREFIX.match(content)
+        if m:
+            text = m.group(1).strip()
+            if text:
+                return text, content[m.end():].lstrip("\n")
+
+    # 没有原生思考，也没有显式前缀：只要本轮要调工具，正文即思考。
+    # 这不会误伤普通回答——没有 tool_calls 的那一轮走不到这里。
+    text = (content or "").strip()
+    if has_tool_calls and text:
+        return text, ""
+
+    return "", content
+
+
+def _fallback_thought(tool_names: list[str]) -> str:
+    """模型一个字都没说就发出工具调用时，补一句可读的思考。
+
+    实测会遇到：某些模型/温度下直接吐 tool_calls，content 为 null。
+    这时右栏若什么都不显示，用户看到的是"凭空冒出一次工具调用"，
+    ReAct 的 Thought 环节就断了。这里用工具名合成一句，
+    明确标注是系统补的，不冒充模型的原话。
+    """
+    # 同一轮里模型可能重复请求同一个工具，去重后再拼，别写成"A、A"
+    seen = []
+    for name in tool_names:
+        if name and name not in seen:
+            seen.append(name)
+    names = "、".join(seen) or "工具"
+    return f"（模型未输出思考，直接请求调用：{names}）"
+
+
+def _extract_thought(content: str, reasoning: str) -> str:
+    """取本轮思考（只取值，不关心正文怎么处理）。
+
+    保留这个名字是因为测试与历史代码在用；新代码请用 _resolve_thought，
+    它同时给出剥离后的正文。
+    """
+    return _resolve_thought(content, reasoning, has_tool_calls=False)[0]
 
 
 def _strip_thought_prefix(content: str) -> str:
     """把 content 里被解析走的 "Thought: ..." 段删掉，避免正文里重复。"""
-    if not content:
-        return ""
-    m = _THOUGHT_PREFIX.match(content)
-    if m:
-        return content[m.end():].lstrip("\n")
-    return content
+    return _resolve_thought(content, "", has_tool_calls=False)[1]
 
 
 def _sanitize_for_llm(message: dict) -> dict:

@@ -107,8 +107,22 @@ const chat = (() => {
         break;
 
       case "thought":
-        // 模型在调工具前的思考，展示在右栏，不打断对话流
-        trace.addThought(event.content);
+        // 模型在调工具前的思考，展示在右栏，不打断对话流。
+        //
+        // retract=true 表示这段文字刚才是作为正文流进中栏的，但它其实是
+        // 思考（本轮要调工具，说的不是答案）。后端已经判定完毕，这里把
+        // 它从中栏撤掉，否则同一句话会在中栏和右栏各显示一次。
+        if (event.retract && currentBubble) {
+          const remaining = event.remaining || "";
+          if (remaining) {
+            ui.setRich(currentBubble, remaining);   // 前缀场景：保留后半句
+          } else {
+            ui.setRich(currentBubble, "");          // 整段都是思考：清空并移除该气泡
+            ui.dropIfEmpty(currentBubble);
+            currentBubble = null;
+          }
+        }
+        trace.addThought(event.content, { synthetic: !!event.synthetic });
         break;
 
       case "tool_result":

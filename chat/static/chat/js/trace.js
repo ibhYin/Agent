@@ -166,9 +166,12 @@ const trace = (() => {
     return step;
   }
 
-  function addThought(text, { historical = false } = {}) {
+  function addThought(text, { historical = false, synthetic = false } = {}) {
     // 思考块：插在工具步骤之前，展示模型"为什么调这个工具"。
     // 默认折叠，避免右栏被思考文字刷屏；用户点开才看。
+    //
+    // synthetic=true：模型一个字没说就发了工具调用，这句是后端补记的。
+    // 换个标签区分，别让人把它当成模型原话。
     if (!text) return;
     if (!current) startTurn("");
 
@@ -177,7 +180,7 @@ const trace = (() => {
     head.type = "button";
 
     head.appendChild(ui.el("span", "thought-dot"));
-    head.appendChild(ui.el("span", "thought-label", "思考"));
+    head.appendChild(ui.el("span", "thought-label", synthetic ? "思考（自动补记）" : "思考"));
     const preview = ui.el("span", "thought-preview", text);
     preview.title = text;
     head.appendChild(preview);
