@@ -26,10 +26,15 @@ jobs:
         run: python manage.py check
 
       # 跑全量：MCP（stdio + SSE + 内置服务 + 客户端）、Skill、ReAct 循环、
-      # A2A 协议与服务端、架构图数据校验。
+      # A2A 协议与服务端、架构图数据校验、评测子系统（判定器 / 多轮 / 落盘）。
       # django 的测试发现规则会把 agent_engine/tests_*.py 一并收进来
       - name: 单元测试（全量）
         run: python manage.py test -v 2
+
+      # 题库体检：坏题跑出来的分数全是噪音。这一步不调模型、不花 token，
+      # 但能拦住"改了题却把断言写错"——这种错在本地跑分时看不出来。
+      - name: 评测题库体检
+        run: python -m agent_engine.eval --check
 
       # 服务端不能依赖 Django：它要能被 Claude Desktop / 任意 MCP 客户端
       # 当作独立子进程拉起。这条在 import 期就会失败，比跑测试更早暴露耦合

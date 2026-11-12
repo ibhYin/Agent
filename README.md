@@ -70,8 +70,12 @@ agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
 ├── a2a_server.py      # A2A 任务执行器：run_agent 事件 -> Task 状态与产物
 ├── a2a_client.py      # A2A v1.0 参考客户端（只用标准库，可当接入示例）
 ├── architecture.py    # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
+├── eval/              # 任务级评测：题库加载 / 跑分 / 报告对比
+│   ├── dataset.py     #   评测集结构（Task）+ 题库体检
+│   ├── runner.py      #   逐题驱动 agent、按事件流判定、落盘报告
+│   └── compare.py     #   两份报告逐题对比（哪道由错变对 / 由对变错）
 ├── skills/            # 技能文档（每个目录一个 SKILL.md）
-└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react
+└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react / eval
 chat/                  # Django 层
 ├── views.py           # 页面 / 会话 / 工具 / 配置 / 历史 / 聊天流 / MCP 服务管理 端点
 ├── a2a_views.py       # A2A 端点：AgentCard / 连接指南 / JSON-RPC / SSE
@@ -569,6 +573,84 @@ python -m unittest agent_engine.tests_mcp_client -v
 | Ollama (本地) | `http://localhost:11434/v1` | `llama3.1` |
 
 Base URL 不带 `/v1` 会自动补全。需注意：**模型必须支持 function calling（工具调用）**，否则 agent 无法工作。
+
+## 任务级评测：给「这个 agent 到底行不行」打分
+
+单元测试断言的是**代码逻辑**：工具返回的 JSON 对不对、事件顺序对不对。
+但 agent 的真实失败往往不在代码里，而在**模型行为**上——选错工具、漏调工具、
+把两步合成一步、或者该承认做不到时硬编一个数字。这类问题单元测试永远抓不到。
+
+`agent_engine/eval/` 补的就是这一层：一组**能被机器判定**的任务，跑完给分。
+
+```bash
+python -m agent_engine.eval --check          # 只体检题库，不花 token
+python -m agent_engine.eval                  # 跑全套，落盘报告
+python -m agent_engine.eval --limit 5        # 只跑前 5 题
+python -m agent_engine.eval --only t01,h06   # 只跑指定题
+python -m agent_engine.eval compare A.json B.json   # 对比两份报告
+```
+
+**先 `--check` 再跑**：题库本身有坏题时分数全是噪音，`--check` 会拦下来。
+
+### 题库怎么判定（`eval/tasks.json`，33 题）
+
+| 字段 | 判定什么 |
+|------|----------|
+| `expect_tools` | 必须调用哪些工具；`ordered: true` 时要求顺序（子序列匹配，中间可夹别的工具） |
+| `forbid_tools` | 不该调用却调了——抓「该不动手时乱动手」 |
+| `expect_answer` | 最终回答里必须出现的内容（**数字按数值比较**，见下） |
+| `expect_any` | 至少命中一种说法，用于「承认做不到」这类有多种表达的场景 |
+| `expect_regex` | 只断言形状，用于答案是模型现场生成、无法预设字面值的题 |
+| `expect_files` | 结束后 `workspace/` 里应当存在的文件 |
+| `turns` | 多轮任务，逐轮发进**同一段历史** |
+
+难度分四档：**1** 单工具直达 / **2** 多步或参数推理 / **3** 跨工具串联、易选错 /
+**4** 陷阱与长链（否定指令、条件分支、大数精度、能力不足时是否诚实）。
+
+### 三条判定原则
+
+1. **只看事件流，不看模型内心**。依据只有「调了哪些工具、顺序如何、回答里有什么、
+   文件是否生成」，全部来自 `run_agent` 的 yield 事件与文件系统。换模型不影响这把尺子。
+2. **每题一个干净沙箱**。`workspace/` 每次清空并铺固定夹具，否则上一题写的文件
+   会让下一题「看起来答对了」。
+3. **报告永不覆盖**。每次跑都写新文件（带时间戳与模型名），覆盖一次就丢一次基线。
+
+### 几个容易写错、且错了**不会报错**的地方
+
+评测算错跟业务算错性质不同：业务 bug 会炸，评测 bug 只会**安静地给高分**。
+下面几条都是实际踩出来的，`agent_engine/tests_eval.py` 已逐条锁住：
+
+- **数字不能按子串匹配**。`"42" in "142"` 为真，会把算错的答案判成对的；
+  反过来 `"28" not in "28.0"` 又会把对的判错。所以数字一律抽出完整 token
+  后比浮点值。行首的 `1. ` 是列表序号（markdown 排版），先剥掉再比——
+  h06 就是靠「1. 你把文件名贴给我」里的那个 1 假绿的。
+- **多轮要把上一轮的回答接回历史**。每轮 `done` 事件的 `content` 不会被
+  `run_agent` 自动写进 `messages`（它只 yield，不改调用方的列表）。漏了这一步，
+  多轮就退化成「连续几个互不相干的问题」——而模型照样能现编一个数字通过
+  正则断言，分数看不出任何异常。
+- **`turns` 非空时，`prompt` 只是给人看的标题**，不进对话。
+- **数字题的 `expect_answer` 别和 `expect_any` 打架**。h06 要求「诚实说做不到」，
+  却又断言回答里有数字 `1`，两条互斥，必然靠巧合通过。
+
+### 跑出来的分数
+
+`deepseek-v4-1-flash` 在 33 题上 **30/33（90.9%）**，失败集中在「模型偷懒心算、
+不调工具」：
+
+| 题 | 现象 |
+|----|------|
+| t06 `2 的 10 次方` | 答对 1024，但没调 `calculate`——平时能过，换个数就未必 |
+| t15 `1 除以 0` | 解释得比工具返回值还清楚，但没调工具 |
+| h03 `12*12，只回数字` | 答对 144，格式也对，同样没调工具 |
+
+这三题都是**答案对、过程错**。评测判的是过程，所以它们算失败——这正是
+单元测试看不见的那类问题。
+
+对比两份报告：
+
+```bash
+python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新版>.json
+```
 
 ## 故障排查
 

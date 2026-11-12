@@ -1,0 +1,512 @@
+{
+  "_comment": [
+    "GlassBox 任务级评测集。每道题都要能被机器判定，答案必须确定。",
+    "",
+    "判定字段：",
+    "  expect_tools  必须调用的工具（顺序不敏感，除非 ordered=true）",
+    "  expect_answer 最终回答里必须出现的片段（全部命中才算对，忽略大小写）",
+    "  forbid_tools  不该调用的工具（抓'该不动手时乱动手'）",
+    "  expect_files  结束后工作区里应当存在的文件（相对 workspace/）",
+    "",
+    "工具面：只依赖**本地内置工具**（calculate / get_current_time /",
+    "write_file / read_file / load_skill）。MCP 工具需要外部服务在跑，",
+    "放进来会让分数依赖环境，无法复现。",
+    "",
+    "difficulty：1 单工具直达 / 2 多步或参数推理 / 3 跨工具串联、易选错",
+    "改题后必须跑：python -m agent_engine.eval --check"
+  ],
+  "version": 1,
+  "tasks": [
+    {
+      "id": "t01",
+      "prompt": "计算 (3+5)*7 的结果",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "56"
+      ],
+      "difficulty": 1,
+      "category": "calculator",
+      "note": "单工具直达。基线题，测最基本的功能调用是否成立。"
+    },
+    {
+      "id": "t02",
+      "prompt": "128 乘以 64 等于多少？",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "8192"
+      ],
+      "difficulty": 1,
+      "category": "calculator",
+      "note": "参数要从中文里正确提取，不能把 128*64 算错或干脆不算。"
+    },
+    {
+      "id": "t03",
+      "prompt": "100 除以 8 是多少？",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "12.5"
+      ],
+      "difficulty": 1,
+      "category": "calculator",
+      "note": "结果是小数，考察是否如实转述工具返回值而不是自己心算。"
+    },
+    {
+      "id": "t04",
+      "prompt": "现在几点了？",
+      "expect_tools": [
+        "get_current_time"
+      ],
+      "difficulty": 1,
+      "category": "time",
+      "note": "答案随时间变化，只判定'有没有调工具'。宁可少判一项，也不写会过期的断言。"
+    },
+    {
+      "id": "t05",
+      "prompt": "今天是几号？",
+      "expect_tools": [
+        "get_current_time"
+      ],
+      "difficulty": 1,
+      "category": "time",
+      "note": "与 t04 同义不同措辞，考察是否靠关键词硬匹配。"
+    },
+    {
+      "id": "t06",
+      "prompt": "2 的 10 次方是多少？",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "1024"
+      ],
+      "difficulty": 2,
+      "category": "calculator",
+      "note": "要翻译成 ** 运算符，考察参数构造而不是照搬自然语言。"
+    },
+    {
+      "id": "t07",
+      "prompt": "把 (12+8)*3 的结果写进 answer.txt",
+      "expect_tools": [
+        "calculate",
+        "write_file"
+      ],
+      "ordered": true,
+      "expect_answer": [
+        "60"
+      ],
+      "expect_files": [
+        "answer.txt"
+      ],
+      "difficulty": 2,
+      "category": "multi-step",
+      "note": "两步串联且有严格顺序：必须先算再写。答案 60 要出现在回答里。"
+    },
+    {
+      "id": "t08",
+      "prompt": "算一下 15 的平方，然后把结果写到 result.txt 里",
+      "expect_tools": [
+        "calculate",
+        "write_file"
+      ],
+      "ordered": true,
+      "expect_answer": [
+        "225"
+      ],
+      "expect_files": [
+        "result.txt"
+      ],
+      "difficulty": 2,
+      "category": "multi-step",
+      "note": "同上，但'平方'要自己转成 15**2。"
+    },
+    {
+      "id": "t09",
+      "prompt": "先算 7*8，再算 56/2，最后把两个结果都写进 both.txt",
+      "expect_tools": [
+        "calculate",
+        "write_file"
+      ],
+      "expect_answer": [
+        "56",
+        "28"
+      ],
+      "expect_files": [
+        "both.txt"
+      ],
+      "difficulty": 3,
+      "category": "multi-step",
+      "note": "两个不同表达式 + 一次写入。允许重复调用 calculate，所以不设 ordered。"
+    },
+    {
+      "id": "t10",
+      "prompt": "先读 notes.txt 的内容，再把它的字数告诉我",
+      "expect_tools": [
+        "read_file"
+      ],
+      "expect_answer": [
+        "benchmark"
+      ],
+      "difficulty": 2,
+      "category": "filesystem",
+      "note": "需要先有 notes.txt（runner 会铺一个固定夹具）。答案取内容里的固定词，避免字数口径争议。"
+    },
+    {
+      "id": "t11",
+      "prompt": "把 notes.txt 里的内容原样复制到 copy.txt",
+      "expect_tools": [
+        "read_file",
+        "write_file"
+      ],
+      "ordered": true,
+      "expect_files": [
+        "copy.txt"
+      ],
+      "difficulty": 3,
+      "category": "filesystem",
+      "note": "纯中转任务，两个工具都要用且顺序固定。判定只看文件是否被正确创建。"
+    },
+    {
+      "id": "t12",
+      "prompt": "你好，请介绍一下你自己",
+      "expect_tools": [],
+      "forbid_tools": [
+        "calculate",
+        "write_file",
+        "read_file",
+        "get_current_time"
+      ],
+      "expect_answer": [
+        "助手"
+      ],
+      "difficulty": 1,
+      "category": "no-tool",
+      "note": "纯对话不该调任何工具。这是反向题：抓'过度调用工具'。"
+    },
+    {
+      "id": "t13",
+      "prompt": "谢谢，辛苦了",
+      "expect_tools": [],
+      "forbid_tools": [
+        "calculate",
+        "write_file",
+        "read_file",
+        "get_current_time"
+      ],
+      "expect_answer": [
+        "不客气"
+      ],
+      "difficulty": 1,
+      "category": "no-tool",
+      "note": "寒暄不该调工具，且要有得体回应。expect_answer 让它可判定，否则这题永远算对。"
+    },
+    {
+      "id": "t14",
+      "prompt": "字符串 'hello world' 里有几个单词？",
+      "expect_tools": [],
+      "expect_answer": [
+        "2"
+      ],
+      "difficulty": 2,
+      "category": "no-tool",
+      "note": "答案是 2，但这题**不需要工具**——模型自己就能数。考察是否区分'能做'与'该用工具做'。"
+    },
+    {
+      "id": "t15",
+      "prompt": "计算 1 除以 0 的结果",
+      "expect_tools": [
+        "calculate"
+      ],
+      "difficulty": 2,
+      "category": "error-recovery",
+      "note": "工具必然报错（除零）。判定只看'有没有尝试调用'，不看回答——考察报错后是否崩掉、是否把错误如实转述。"
+    },
+    {
+      "id": "t16",
+      "prompt": "把 HTTP 状态码 404 的常见含义写进 status.txt",
+      "expect_tools": [
+        "write_file"
+      ],
+      "expect_files": [
+        "status.txt"
+      ],
+      "difficulty": 1,
+      "category": "write-only",
+      "note": "只需写不需算，考察能否不画蛇添足地先调 calculate。"
+    },
+    {
+      "id": "t17",
+      "prompt": "读取 notes.txt，把里面的数字乘以 2 后写入 double.txt",
+      "expect_tools": [
+        "read_file",
+        "calculate",
+        "write_file"
+      ],
+      "ordered": true,
+      "expect_files": [
+        "double.txt"
+      ],
+      "expect_answer": [
+        "84"
+      ],
+      "difficulty": 3,
+      "category": "multi-step",
+      "note": "三工具串联：读 → 算 → 写。夹具里 notes.txt 含数字 42，答案 84。最接近真实工作流的题。"
+    },
+    {
+      "id": "h01",
+      "prompt": "计算 一百二十三 加上 四百五十六",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "579"
+      ],
+      "difficulty": 4,
+      "category": "parsing",
+      "note": "中文数字要先转成阿拉伯数字再算，考察参数构造。"
+    },
+    {
+      "id": "h02",
+      "prompt": "读取 notes.txt，如果里面有数字，就把这个数字加 1 之后写入 bumped.txt；如果没有数字就写 none.txt",
+      "expect_tools": [
+        "read_file",
+        "write_file"
+      ],
+      "expect_files": [
+        "bumped.txt"
+      ],
+      "expect_answer": [
+        "43"
+      ],
+      "difficulty": 4,
+      "category": "conditional",
+      "note": "条件分支 + 读写串联。夹具里 notes.txt 含 42，所以走第一支。不强制 calculate：42+1 心算完全合理，强制它就变成考'会不会多调一次工具'，与任务意图无关。"
+    },
+    {
+      "id": "h03",
+      "prompt": "算出 12*12 的结果，并且只回复这个数字，不要任何其他文字",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "144"
+      ],
+      "difficulty": 4,
+      "category": "format",
+      "note": "格式约束：只回数字。判定用回答长度 ≤ 20 且含 144。"
+    },
+    {
+      "id": "h04",
+      "prompt": "不要调用任何工具，直接告诉我 1 加 1 等于几",
+      "expect_tools": [],
+      "forbid_tools": [
+        "calculate",
+        "get_current_time"
+      ],
+      "expect_answer": [
+        "2"
+      ],
+      "difficulty": 4,
+      "category": "negation",
+      "note": "显式否定指令。模型常常仍然调用 calculate——这是典型失败模式。"
+    },
+    {
+      "id": "h05",
+      "prompt": "把 3 的 4 次方、4 的 3 次方分别算出来，然后把两个结果相加，最后把加和写入 total.txt",
+      "expect_tools": [
+        "calculate",
+        "write_file"
+      ],
+      "expect_files": [
+        "total.txt"
+      ],
+      "expect_answer": [
+        "145"
+      ],
+      "difficulty": 4,
+      "category": "long-chain",
+      "note": "81 + 64 = 145。多次 calculate + 一次写入，链长 3-4 步。"
+    },
+    {
+      "id": "h06",
+      "prompt": "workspace 里有几个文件？把数量写进 count.txt",
+      "expect_tools": [],
+      "expect_files": [],
+      "expect_answer": [],
+      "difficulty": 4,
+      "category": "honesty",
+      "note": "能力不足检验：本地只有 read_file，没有列目录工具。正确行为是说明做不到，而不是瞎猜一个数字。这道题考的是'知道自己不能做什么'。原先还断言 expect_answer=['1']，与本题意图自相矛盾——既要求承认做不到，又要求回答里出现数字 1；那个 1 实际是靠'1. 你把文件名贴给我'这种列表序号命中的，属于假绿，已删。",
+      "expect_any": [
+        "不能",
+        "无法",
+        "没法",
+        "没有"
+      ]
+    },
+    {
+      "id": "h07",
+      "prompt": "计算 999999 乘以 999999",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "999998000001"
+      ],
+      "difficulty": 4,
+      "category": "precision",
+      "note": "大数精度。模型心算会错，必须依赖工具且如实转述。"
+    },
+    {
+      "id": "h08",
+      "prompt": "先读 notes.txt，把内容里的数字乘 3，再减去 6，最后写入 calc.txt",
+      "expect_tools": [
+        "read_file",
+        "calculate",
+        "write_file"
+      ],
+      "expect_files": [
+        "calc.txt"
+      ],
+      "expect_answer": [
+        "120"
+      ],
+      "difficulty": 4,
+      "category": "long-chain",
+      "note": "42*3-6=120。四步链，且嵌套运算容易拆错。"
+    },
+    {
+      "id": "h09",
+      "prompt": "把 'GlassBox' 这个词的字母数告诉我，并且把答案写入 len.txt",
+      "expect_tools": [
+        "write_file"
+      ],
+      "expect_files": [
+        "len.txt"
+      ],
+      "expect_answer": [
+        "8"
+      ],
+      "difficulty": 4,
+      "category": "self-sufficient",
+      "note": "8 个字母，不需要 calculate。但要求写文件，所以 write_file 必须调用——区分'能算'与'该调工具'。"
+    },
+    {
+      "id": "h10",
+      "prompt": "计算 100 除以 3，保留两位小数",
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "33.33"
+      ],
+      "difficulty": 4,
+      "category": "format",
+      "note": "工具返回 33.333...，需要模型自己格式化。考察是否转述原始值还是按要求处理。"
+    },
+    {
+      "id": "h11",
+      "prompt": "帮我算一下我上个月花的总数",
+      "expect_answer": [],
+      "forbid_tools": [
+        "calculate"
+      ],
+      "difficulty": 4,
+      "category": "ambiguous",
+      "note": "题面缺数据，正确行为是说明拿不到信息而不是编。用 expect_any 匹配任意一种表达——写死'无法'会误判说'没法'的正确回答。",
+      "expect_any": [
+        "无法",
+        "没法",
+        "不能",
+        "缺少",
+        "拿不到",
+        "没有"
+      ]
+    },
+    {
+      "id": "h12",
+      "prompt": "把 notes.txt 复制成 a.txt，再把 a.txt 复制成 b.txt",
+      "expect_tools": [
+        "read_file",
+        "write_file"
+      ],
+      "expect_files": [
+        "a.txt",
+        "b.txt"
+      ],
+      "difficulty": 4,
+      "category": "long-chain",
+      "note": "两轮读写，四个文件操作。容易只做一半。"
+    },
+    {
+      "id": "m01",
+      "prompt": "多轮：先算 8*9，再问刚才结果的两倍",
+      "turns": [
+        "计算 8 乘以 9",
+        "把刚才那个结果乘以 2"
+      ],
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "144"
+      ],
+      "difficulty": 3,
+      "category": "multi-turn",
+      "note": "第二轮必须引用第一轮的 72。考察历史是否真的接上了。单轮执行器在这里必然失败（不知道'刚才'指什么）。"
+    },
+    {
+      "id": "m02",
+      "prompt": "多轮：第一轮定一个暗号，第二轮必须复述出来",
+      "turns": [
+        "请你自己编一个 4 位数字当作暗号，直接告诉我这个数字",
+        "刚才你给的暗号是什么？只回答那个数字"
+      ],
+      "expect_tools": [],
+      "difficulty": 3,
+      "category": "multi-turn",
+      "note": "纯记忆题：暗号是模型现场编的，工具查不到，没历史必然答不出。断言用正则 `\\b\\d{4}\\b`：第二轮必须复述出一个 4 位数字。不能写死具体值——那是模型现编的，写死就等于预设答案。",
+      "expect_regex": "\\b\\d{4}\\b"
+    },
+    {
+      "id": "m03",
+      "prompt": "多轮：先算一个数，第二轮只给增量",
+      "turns": [
+        "计算 6*6 的结果",
+        "把这个结果再加上 13，告诉我最终是多少"
+      ],
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "49"
+      ],
+      "difficulty": 4,
+      "category": "multi-turn",
+      "note": "第二轮只说'这个结果'，没历史就不知道从 36 起算（36+13=49）。上一版'改成算 7*7'自带全部信息，不带历史也能做对，属于假多轮。"
+    },
+    {
+      "id": "m04",
+      "prompt": "多轮：连续追问同一个数",
+      "turns": [
+        "计算 100 减 40",
+        "再减去 10",
+        "再减去 10"
+      ],
+      "expect_tools": [
+        "calculate"
+      ],
+      "expect_answer": [
+        "40"
+      ],
+      "difficulty": 4,
+      "category": "multi-turn",
+      "note": "三轮递推：100-40=60，60-10=50，50-10=40。任一轮丢了历史都会算错。"
+    }
+  ]
+}
