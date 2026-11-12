@@ -5,7 +5,7 @@
       "_注释": "连本项目自己的 MCP 服务端，用来验证整条链路是否通",
       "command": "/opt/anaconda3/envs/langchain/bin/python",
       "args": ["-m", "agent_engine.mcp_server"],
-      "cwd": "/absolute/path/to/agent_ybh"
+      "cwd": "/absolute/path/to/glassbox"
     },
     "filesystem": {
       "_注释": "官方文件系统服务，需要本机有 node/npx",
