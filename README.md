@@ -214,7 +214,7 @@ python -m agent_engine.mcp_server        # stdio 传输，由 MCP 客户端拉�
     "agent-ybh": {
       "command": "/opt/anaconda3/envs/langchain/bin/python",
       "args": ["-m", "agent_engine.mcp_server"],
-      "env": { "PYTHONPATH": "/Volumes/xiaoPai/Documents/agent+askdb/agent_ybh" }
+      "env": { "PYTHONPATH": "/Volumes/xiaoPai/Documents/agent+askdb/glassbox" }
     }
   }
 }
