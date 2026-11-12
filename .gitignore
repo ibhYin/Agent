@@ -7,6 +7,8 @@ __pycache__/
 
 # Django sqlite 数据库
 db.sqlite3
+# 改库前的备份（.bak-时间戳），里面是同一份个人数据
+db.sqlite3.bak-*
 
 # agent 工具写入的文件（沙箱目录）
 workspace/

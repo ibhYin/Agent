@@ -16,6 +16,7 @@
 """
 import json
 import uuid
+from pathlib import Path
 
 from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
@@ -281,6 +282,20 @@ def _spec_to_dict(spec: MCPServerSpec, source: str) -> dict:
     }
 
 
+def _cwd_problem(spec: MCPServerSpec) -> str:
+    """stdio 服务的 cwd 必须是真实存在的目录；返回错误说明，没问题返回空串。
+
+    空的 cwd 是合法的（继承当前进程的工作目录），不在这里拦。
+    """
+    if spec.transport != "stdio" or not spec.cwd:
+        return ""
+    if not Path(spec.cwd).is_dir():
+        return (f"工作目录不存在：{spec.cwd}。"
+                "仓库改名或搬家后，旧配置里的绝对路径会失效，"
+                "请改成当前项目根目录（内置服务可点「更新配置」自动修正）。")
+    return ""
+
+
 def mcp_list(request):
     """列出所有服务：数据库的在前（可编辑），文件的在后（只读）。"""
     db_specs = []
@@ -308,6 +323,14 @@ def mcp_save(request):
     error = spec.validate()
     if error:
         return JsonResponse({"error": error}, status=400)
+
+    # 工作目录不存在时立刻拦下，而不是存进去等下次连接才炸：
+    # 子进程用这个 cwd 启动会直接 FileNotFoundError，而报错要到点「测试」时才出现，
+    # 中间那段时间界面看起来一切正常。仓库改过名（agent_ybh -> glassbox）导致
+    # 存量配置全部指向旧目录，就是这么发生的。
+    cwd_error = _cwd_problem(spec)
+    if cwd_error:
+        return JsonResponse({"error": cwd_error}, status=400)
 
     existing = MCPServerConfig.objects.filter(name=spec.name).first()
     # 面板回显不回传 env 值（可能含密钥）；表单留空表示"保持原样"，不是清空
@@ -383,12 +406,24 @@ def mcp_test(request):
 # ---------------------------------------------------------------------------
 
 def mcp_builtin(request):
-    """内置本地 MCP 目录（文件系统 / SQLite），并标注是否已经添加过。"""
-    installed = set(MCPServerConfig.objects.values_list("name", flat=True))
-    installed |= {s.name for s in load_file_specs()}
+    """内置本地 MCP 目录（文件系统 / SQLite），并标注是否已经添加过。
+
+    除了 installed，还给出 stale：数据库里存的 cwd/env 与内置定义现算出来的
+    值不一致。仓库改名或搬家后，存量配置会全部变成 stale——服务连不上，
+    但界面上只显示一条 FileNotFoundError，看不出是"该重新同步了"。
+    """
+    rows = {r.name: r for r in MCPServerConfig.objects.all()}
+    installed = set(rows) | {s.name for s in load_file_specs()}
     items = []
     for spec in builtin_specs():
         spec["installed"] = spec["name"] in installed
+        row = rows.get(spec["name"])
+        # 没安装过就谈不上 stale（按钮本来就是"添加"）
+        spec["stale"] = bool(row) and (
+            (row.cwd or "") != spec["cwd"]
+            or (row.env or {}) != spec["env"]
+            or list(row.args or []) != list(spec["args"])
+        )
         items.append(spec)
     return JsonResponse({"builtins": items})
 

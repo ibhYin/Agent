@@ -238,11 +238,22 @@ const mcpPage = (() => {
       card.appendChild(chips);
 
       const foot = el("div", "mc-foot");
-      const btn = el("button", item.installed ? "btn ghost sm" : "btn sm", item.installed ? "已添加" : "添加");
-      btn.dataset.act = "add-builtin";
-      btn.dataset.name = item.name;
-      btn.disabled = !!item.installed;
-      foot.appendChild(btn);
+      // stale：库里存的 cwd/env 与内置定义对不上（典型场景是仓库改名/搬家）。
+      // 这时按钮必须可点，否则用户只能自己进编辑手填，而 env 在页面上不回显。
+      if (item.stale) {
+        foot.appendChild(el("span", "mc-msg err", "配置已过期"));
+        const btn = el("button", "btn sm", "更新配置");
+        btn.dataset.act = "add-builtin";
+        btn.dataset.name = item.name;
+        foot.appendChild(btn);
+      } else {
+        const btn = el("button", item.installed ? "btn ghost sm" : "btn sm",
+          item.installed ? "已添加" : "添加");
+        btn.dataset.act = "add-builtin";
+        btn.dataset.name = item.name;
+        btn.disabled = !!item.installed;
+        foot.appendChild(btn);
+      }
       card.appendChild(foot);
 
       box.appendChild(card);
@@ -300,6 +311,7 @@ const mcpPage = (() => {
   async function addBuiltin(name) {
     const item = builtins.find((b) => b.name === name);
     if (!item) return;
+    const updating = !!item.stale;
     try {
       await api.mcpSave({
         name: item.name,
@@ -310,10 +322,10 @@ const mcpPage = (() => {
         env: item.env,
         enabled: true,
       });
-      toast(`已添加内置服务 ${item.title}`, "ok");
+      toast(updating ? `已更新 ${item.title} 的配置` : `已添加内置服务 ${item.title}`, "ok");
       await loadAll();
     } catch (e) {
-      toast("添加失败：" + e.message, "err");
+      toast((updating ? "更新失败：" : "添加失败：") + e.message, "err");
     }
   }
 

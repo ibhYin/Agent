@@ -290,6 +290,104 @@ class MCPPanelApiTest(TestCase):
         self.assertEqual(resp.status_code, 404)
 
 
+class MCPStaleConfigTest(TestCase):
+    """仓库改名/搬家后，存量 MCP 配置里的绝对路径会失效。
+
+    这是真实事故的回归测试：项目包从 agent_ybh 改名 glassbox 后，
+    数据库里的 cwd 与 MCP_FS_ROOT 全部指向旧目录，两个服务都起不来，
+    而界面上只显示一条 FileNotFoundError，看不出是"该重新同步了"。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = patch("agent_engine.mcp_config.CONFIG_PATH", Path(self.tmp.name) / "none.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _save(self, payload):
+        return self.client.post("/chat/mcp/save",
+                                data=json.dumps(payload),
+                                content_type="application/json")
+
+    def _builtin(self, name="filesystem"):
+        items = {b["name"]: b for b in self.client.get("/chat/mcp/builtin").json()["builtins"]}
+        return items[name]
+
+    def test_save_rejects_nonexistent_cwd(self):
+        """不存在的 cwd 要在保存时就拦下，不能存进去等连接时才炸。"""
+        resp = self._save({
+            "name": "ghost",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": ["-m", "agent_engine.mcp_servers.fs"],
+            "cwd": "/definitely/not/a/real/directory",
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("工作目录不存在", resp.json()["error"])
+        self.assertFalse(MCPServerConfig.objects.filter(name="ghost").exists())
+
+    def test_save_allows_empty_cwd(self):
+        """空的 cwd 是合法的（继承当前进程工作目录），不能一刀切拦掉。"""
+        resp = self._save({
+            "name": "nocwd",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": ["-m", "agent_engine.mcp_servers.fs"],
+        })
+        self.assertEqual(resp.status_code, 200)
+
+    def test_builtin_is_stale_when_saved_config_differs(self):
+        """手工塞一条旧路径（模拟改名前的快照），内置卡片应报「配置已过期」。"""
+        MCPServerConfig.objects.create(
+            name="filesystem", transport="stdio", command=sys.executable,
+            args=["-m", "agent_engine.mcp_servers.fs"],
+            cwd="/Volumes/old/agent_ybh",
+            env={"MCP_FS_ROOT": "/Volumes/old/agent_ybh/workspace"},
+        )
+        self.assertTrue(self._builtin()["stale"])
+
+    def test_builtin_is_not_stale_when_in_sync(self):
+        """与内置定义一致时不该提示过期，否则按钮一直在闪。"""
+        builtin = self._builtin()
+        MCPServerConfig.objects.create(
+            name="filesystem", transport="stdio", command=sys.executable,
+            args=builtin["args"], cwd=builtin["cwd"], env=builtin["env"],
+        )
+        self.assertFalse(self._builtin()["stale"])
+
+    def test_refresh_builtin_overwrites_stale_fields(self):
+        """走一次 save（即前端「更新配置」）后，cwd 与 env 都应被修正。"""
+        MCPServerConfig.objects.create(
+            name="filesystem", transport="stdio", command=sys.executable,
+            args=["-m", "agent_engine.mcp_servers.fs"],
+            cwd="/Volumes/old/agent_ybh",
+            env={"MCP_FS_ROOT": "/Volumes/old/agent_ybh/workspace"},
+        )
+        self.assertTrue(self._builtin()["stale"])
+
+        builtin = self._builtin()
+        resp = self._save({
+            "name": "filesystem",
+            "transport": "stdio",
+            "command": builtin["command"],
+            "args": builtin["args"],
+            "cwd": builtin["cwd"],
+            "env": builtin["env"],
+        })
+        self.assertEqual(resp.status_code, 200)
+
+        row = MCPServerConfig.objects.get(name="filesystem")
+        self.assertEqual(row.cwd, builtin["cwd"])
+        self.assertEqual(row.env, builtin["env"])
+        self.assertFalse(self._builtin()["stale"], "更新后不应再报过期")
+
+    def test_builtin_not_installed_is_not_stale(self):
+        """没装过的内置服务谈不上过期——按钮本来就是「添加」。"""
+        self.assertFalse(self._builtin()["installed"])
+        self.assertFalse(self._builtin()["stale"])
+
+
 
 class ArchitectureDataTest(TestCase):
     """架构图数据的一致性校验。
