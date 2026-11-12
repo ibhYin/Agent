@@ -90,6 +90,9 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     # 不写回调用方的消息历史、不落库
     messages = [{"role": "system", "content": system_prompt}] + messages
 
+    # 一次任务要发多轮请求，token 得累加才是这个任务的真实成本
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
     for iteration in range(1, MAX_ITERATIONS + 1):
         # ---------- 第 1 步：调用 LLM（流式） ----------
         # 发送前剥掉本项目的私有字段（reasoning），模型只认标准字段。
@@ -100,10 +103,17 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 messages=outgoing,
                 tools=tools_schema,
                 stream=True,
+                # 让服务端在流末尾带一条 usage，评测要统计 token。
+                # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
+                stream_options={"include_usage": True},
             )
-        except Exception as e:
-            yield {"type": "error", "message": _friendly_error(e)}
-            return
+        except Exception:
+            try:
+                stream = client.chat.completions.create(
+                    model=cfg["model"], messages=outgoing, tools=tools_schema, stream=True)
+            except Exception as e:
+                yield {"type": "error", "message": _friendly_error(e)}
+                return
 
         # ---------- 第 2 步：聚合流式分片 ----------
         # 文本按顺序累加；工具调用的参数是分片传输的，按 index 聚合成完整 JSON；
@@ -111,7 +121,11 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
         content_parts = []
         reasoning_parts = []
         tool_calls: dict[int, dict] = {}
+        usage = None
         for chunk in stream:
+            # usage 只在最后一条带 choices 为空的 chunk 里出现
+            if getattr(chunk, "usage", None):
+                usage = chunk.usage
             delta = chunk.choices[0].delta if chunk.choices else None
             if delta is None:
                 continue
@@ -157,10 +171,16 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                    "retract": retract, "remaining": content_after if retract else None}
             content_parts = [content_after]
 
+        # 把本轮 token 累加进任务总计（兼容服务可能不返回 usage，就跳过）
+        if usage is not None:
+            for key in total_usage:
+                total_usage[key] += getattr(usage, key, 0) or 0
+
         # ---------- 第 3 步：判断本轮结果 ----------
         if not tool_calls:
             # 模型给出了最终回答，没有工具请求 —— 结束循环
-            yield {"type": "done", "content": "".join(content_parts)}
+            yield {"type": "done", "content": "".join(content_parts),
+                   "usage": total_usage}
             return
 
         # ---------- 第 4 步：模型请求了工具，回填 assistant 消息 ----------

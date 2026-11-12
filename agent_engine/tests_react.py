@@ -233,5 +233,96 @@ class ThoughtEventTest(unittest.TestCase):
         self.assertNotIn("reasoning", assistant["message"])
 
 
+class _Usage:
+    def __init__(self, prompt_tokens, completion_tokens, total_tokens):
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.total_tokens = total_tokens
+
+
+class _UsageChunk:
+    """流末尾那条 choices 为空、只带 usage 的分片。"""
+
+    def __init__(self, usage):
+        self.choices = []
+        self.usage = usage
+
+
+class UsageTest(unittest.TestCase):
+    """token 统计：一次任务要发多轮请求，累加才是这个任务的真实成本。"""
+
+    def _run_with(self, client_factory, messages=None):
+        with patch.object(agent_mod, "OpenAI", client_factory):
+            return list(agent_mod.run_agent(
+                messages or [{"role": "user", "content": "hi"}], CFG))
+
+    def test_usage_is_accumulated_across_rounds(self):
+        """调工具的那一轮 + 最终回答那一轮，两轮都要计入。"""
+
+        class Completions:
+            state = {"i": 0}
+
+            def create(self, **kwargs):
+                i = self.state["i"]
+                self.state["i"] += 1
+                if i == 0:
+                    return iter([
+                        _Chunk(_Delta(tool_calls=[_ToolCall(0, "c1", "calculate",
+                                                            '{"expression":"1+1"}')])),
+                        _UsageChunk(_Usage(10, 5, 15)),
+                    ])
+                return iter([
+                    _Chunk(_Delta(content="结果是 2")),
+                    _UsageChunk(_Usage(20, 7, 27)),
+                ])
+
+        class Client:
+            def __init__(self, *a, **k):
+                self.chat = type("Chat", (), {"completions": Completions()})()
+
+        events = self._run_with(Client)
+        done = events[-1]
+        self.assertEqual(done["type"], "done")
+        self.assertEqual(done["usage"], {
+            "prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42})
+
+    def test_done_event_carries_usage(self):
+        rounds = [[_Chunk(_Delta(content="你好")), _UsageChunk(_Usage(3, 4, 7))]]
+        events = self._run_with(_client(rounds))
+        self.assertEqual(events[-1]["usage"]["total_tokens"], 7)
+
+    def test_service_without_stream_options_falls_back(self):
+        """兼容服务不认 stream_options 时会直接抛错，必须退回不带它的请求。
+
+        这个参数在**线上聊天主路径**上：退回失败就等于整个对话挂了。
+        """
+        calls = []
+
+        class Completions:
+            def create(self, **kwargs):
+                calls.append(dict(kwargs))
+                if "stream_options" in kwargs:
+                    raise TypeError("unexpected keyword argument 'stream_options'")
+                return iter([_Chunk(_Delta(content="你好"))])
+
+        class Client:
+            def __init__(self, *a, **k):
+                self.chat = type("Chat", (), {"completions": Completions()})()
+
+        events = self._run_with(Client)
+        self.assertEqual(len(calls), 2, "第一次带参失败，要再发一次不带参的")
+        self.assertIn("stream_options", calls[0])
+        self.assertNotIn("stream_options", calls[1])
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["content"], "你好")
+
+    def test_missing_usage_does_not_break_the_loop(self):
+        """服务一个字都不返回 usage 时，done 事件仍要正常发出（全 0 而不是报错）。"""
+        rounds = [[_Chunk(_Delta(content="你好"))]]
+        events = self._run_with(_client(rounds))
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["usage"]["total_tokens"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
