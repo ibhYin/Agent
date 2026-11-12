@@ -513,6 +513,59 @@ MCP_SQLITE_DB=/path/to.db python -m agent_engine.mcp_servers.sqlite
 - 添加/编辑/删除；内置服务一键添加
 - 状态检测对单个服务失败只记录，不影响其他服务
 
+### 改过项目目录名之后：点「更新配置」
+
+MCP 配置里存的是**绝对路径**（`cwd` 与 `MCP_FS_ROOT` 这类 env）。仓库改名或搬家后，
+数据库里的路径还指着旧目录，服务就起不来了——报错是一句
+`FileNotFoundError: [Errno 2] No such file or directory: '/old/path'`，
+看不出是「该重新同步了」。
+
+内置服务为此多了一列状态：**数据库里存的配置与内置定义对不上**时，卡片显示
+「配置已过期」和一个可点的「更新配置」按钮，点一下就把 `cwd` / `env` 覆盖成当前正确值。
+（早先这个按钮装完就永久禁用，仓库改名后没有任何入口能刷新，只能进编辑手填——
+而 env 出于安全考虑在页面上不回显，等于看不见。）
+
+手动保存服务时也会校验 `cwd` 是否存在，不存在直接 400，不会把坏路径存进去。
+
+### 新增一个本地 MCP 服务
+
+**只想连现成的服务**（npx 包、别人的 SSE 端点）：不用碰代码，页面【新建服务】
+填 command/args 或 URL 即可，见下一节。
+
+**要自己写一个**：在 `agent_engine/mcp_servers/` 下加一个文件，最小骨架——
+
+```python
+from agent_engine.mcp_server import run_cli
+from .common import make_toolbox
+
+SERVER_NAME = "local-mine"
+SERVER_VERSION = "1.0.0"
+SERVER_INSTRUCTIONS = "给模型看的一句话说明"
+
+REGISTRY, tool = make_toolbox()
+
+@tool
+def my_tool(query: str) -> str:
+    """工具描述——模型靠它决定要不要调这个工具。"""
+    return "结果"
+
+def main():
+    run_cli(SERVER_NAME, SERVER_VERSION, SERVER_INSTRUCTIONS, REGISTRY)
+
+if __name__ == "__main__":
+    main()
+```
+
+先在命令行验证能起来：
+
+```bash
+python -m agent_engine.mcp_servers.mine
+```
+
+**还要在 `agent_engine/mcp_servers/__init__.py` 的 `BUILTINS` 里登记一条**，
+否则 `/mcp` 页面的「内置服务」不会出现这张卡片，也没法一键添加。登记后页面
+会用它现算的 `cwd`（项目根目录）和 `env` 建配置，不依赖任何写死的绝对路径。
+
 ## 让 agent 调用外部 MCP 服务
 
 上面那节是"本项目**对外**提供工具"，这节反过来：本项目**使用**别人的 MCP 工具。
