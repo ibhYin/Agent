@@ -388,6 +388,93 @@ class MCPStaleConfigTest(TestCase):
         self.assertFalse(self._builtin()["stale"])
 
 
+class ToolsEndpointTest(TestCase):
+    """GET /chat/tools —— 设置面板「可用工具」的数据源。
+
+    这里有个很隐蔽的顺序问题：load_skill 不是 @tool 写在 tools.py 里的，
+    而是由 agent._ensure_skills() 在运行时注册。端点若直接用
+    build_tools_schema()，冷启动（还没聊过天）时列表就少一个工具，
+    聊过一次之后又多出来——看上去像"刷新一下数量变了"。
+
+    tests_skills.py 里那条同类断言抓不到它：它走的是 run_agent 路径，
+    而 run_agent 内部必然已注册。
+    """
+
+    def _reset_skills(self):
+        """把进程状态还原成真正的冷启动。
+
+        _ensure_skills() 有全局 _SKILLS_READY 标志，注册表也是进程级的。
+        每个测试不重置的话，前一个测试注册过的 load_skill 会让后一个
+        "捡现成"，冷启动就测不出来了。
+        """
+        import agent_engine.agent as agent_mod
+        import agent_engine.tools as tools_mod
+        agent_mod._SKILLS_READY = False
+        tools_mod.TOOL_REGISTRY.pop("load_skill", None)
+
+    def tearDown(self):
+        # 别把重置过的状态留给别的测试类
+        self._reset_skills()
+
+    def test_cold_start_includes_load_skill(self):
+        self._reset_skills()
+        from agent_engine.tools import build_tools_schema
+        before = [t["function"]["name"] for t in build_tools_schema()]
+        self.assertNotIn("load_skill", before, "前置：确实处于冷启动")
+
+        data = self.client.get("/chat/tools").json()
+        names = [t["function"]["name"] for t in data["tools"]]
+        self.assertIn("load_skill", names, "冷启动也必须列出 load_skill")
+        self.assertEqual(data["local_count"], len(names))
+
+    def test_lists_all_builtin_tools(self):
+        self._reset_skills()
+        names = [t["function"]["name"] for t in self.client.get("/chat/tools").json()["tools"]]
+        for expected in ("calculate", "get_current_time", "write_file", "read_file"):
+            self.assertIn(expected, names)
+
+    def test_default_does_not_connect_mcp(self):
+        """不带 with_mcp 时不能建立外部连接：列个工具不该起子进程。"""
+        data = self.client.get("/chat/tools").json()
+        self.assertEqual(data["mcp_count"], 0)
+        self.assertEqual(data["mcp_errors"], {})
+
+    def test_with_mcp_merges_remote_tools(self):
+        import sys as _sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            patcher = patch("agent_engine.mcp_config.CONFIG_PATH", Path(tmp) / "none.json")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+            self.client.post("/chat/mcp/save", data=json.dumps({
+                "name": "filesystem",
+                "transport": "stdio",
+                "command": _sys.executable,
+                "args": ["-m", "agent_engine.mcp_servers.fs"],
+                "cwd": str(Path(__file__).resolve().parent.parent),
+                "env": {"MCP_FS_ROOT": tmp},
+            }), content_type="application/json")
+
+            data = self.client.get("/chat/tools?with_mcp=1").json()
+
+        names = [t["function"]["name"] for t in data["tools"]]
+        self.assertEqual(data["mcp_count"], 4, data.get("mcp_errors"))
+        self.assertIn("filesystem__list_files", names)
+        # 本地工具仍在，两类合并在同一个列表里
+        self.assertIn("calculate", names)
+        self.assertIn("load_skill", names)
+
+    def test_schema_exposes_parameters(self):
+        """前端要把参数 schema 展开给人看，字段不能缺。"""
+        tools = self.client.get("/chat/tools").json()["tools"]
+        calc = next(t for t in tools if t["function"]["name"] == "calculate")
+        params = calc["function"]["parameters"]
+        self.assertEqual(params["type"], "object")
+        self.assertIn("expression", params["properties"])
+        self.assertEqual(params["required"], ["expression"])
+        self.assertTrue(calc["function"]["description"])
+
 
 class ArchitectureDataTest(TestCase):
     """架构图数据的一致性校验。

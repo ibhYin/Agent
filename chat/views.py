@@ -23,7 +23,7 @@ from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
-from agent_engine.agent import run_agent
+from agent_engine.agent import _ensure_skills, run_agent
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
@@ -145,6 +145,10 @@ def tools(request):
     ?with_mcp=1 时把外部 MCP 服务的工具也连上列出来（设置面板用），
     默认不连——列工具不该触发建立外部连接。
     """
+    # 顺序与 run_agent 保持一致：load_skill 不是 @tool 写在 tools.py 里的，
+    # 而是由 _ensure_skills() 在运行时注册。少了这一行，冷启动（还没聊过天）
+    # 时列表会比聊过一次之后少一个工具，看起来像是"刷新一下数量变了"。
+    _ensure_skills()
     local = build_tools_schema()
     if request.GET.get("with_mcp") != "1":
         return JsonResponse({"tools": local, "local_count": len(local), "mcp_count": 0, "mcp_errors": {}})
