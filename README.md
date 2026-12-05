@@ -1,8 +1,8 @@
-# 智能体 MVP
+# Agent｜LLM Agent 应用与 MCP 接入
 
-[![CI](https://github.com/ibhYin/Agent_ybh/actions/workflows/ci.yml/badge.svg)](https://github.com/ibhYin/Agent_ybh/actions/workflows/ci.yml)
+[![CI](https://github.com/ibhYin/Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ibhYin/Agent/actions/workflows/ci.yml)
 
-从零手写的一个带网页聊天界面的智能体：模型思考 → 调用工具 → 结果回传 → 最终回答，**每一步实时可见**。
+从零手写的带网页聊天界面的 LLM Agent：模型思考 → 调用工具 → 结果回传 → 最终回答，**每一步实时可见**。既能把自己的工具作为 MCP 服务对外暴露，也能调用外部 MCP 服务。
 
 - 界面：**三段式工作台**（左栏会话 / 中栏对话 / 右栏执行过程），**四套主题**可换，窄屏自动折叠为抽屉
 - 循环：**ReAct**（Thought / Action / Observation），模型调工具前的思考在右栏独立展示
