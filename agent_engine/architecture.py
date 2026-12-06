@@ -122,14 +122,27 @@ NODES = [
           notes="db.sqlite3 被 .gitignore 排除，克隆后需 migrate 生成。"),
 
     # ---------------- agent_engine ----------------
+    _node("memory-compaction", "core", "上下文压缩", "摘要 + 分层保真",
+          "历史超预算时，把最老的一段换成一条摘要并落库；之后逐轮复用，不重算。",
+          files=["chat/history.py", "agent_engine/compaction.py", "agent_engine/context.py"],
+          symbols=["load_for_model", "maybe_compact", "build_summary", "rule_digest",
+                   "prune_tool_bodies", "keep_recent"],
+          inputs=["ChatMessage", "上一版 ChatCompaction", "LLM 配置"],
+          outputs=["ChatCompaction 记录", "发给模型的历史视图"],
+          notes="压缩只改「发给模型的那一份」，数据库与 /chat/history 始终是完整原文；"
+                "用户发言永不丢弃。摘要失败自动退回规则摘要，绝不让这一轮对话失败。"),
+
     _node("agent-loop", "core", "Agentic Loop（ReAct）", "run_agent 同步生成器",
           "调 LLM → 显式思考 → 判断是否请求工具 → 执行 → 回填 role=tool → 再调，最多 10 轮。",
-          files=["agent_engine/agent.py"],
-          symbols=["run_agent", "_run_mcp_tool", "_extract_thought", "SYSTEM_PROMPT"],
+          files=["agent_engine/agent.py", "agent_engine/context.py"],
+          symbols=["run_agent", "_run_mcp_tool", "_extract_thought",
+                   "prune_tool_bodies", "keep_recent", "SYSTEM_PROMPT"],
           inputs=["消息历史", "工具 schema", "LLM 配置"],
           outputs=["thought / text_delta / tool_start / tool_result / done 事件"],
           notes="ReAct 的 Thought/Action/Observation：思考优先读 reasoning_content，"
-                "没有则解析 Thought: 前缀；同步生成器是核心约束。"),
+                "没有则解析 Thought: 前缀；同步生成器是核心约束。"
+                "进入循环前先修剪老工具正文，再按档位裁掉过长的旧历史，"
+                "数据库与页面不受影响。"),
     _node("tools-registry", "core", "工具注册表", "@tool + schema 自动生成",
           "一份注册表同时服务 LLM、页面工具列表与对外 MCP 服务。",
           files=["agent_engine/tools.py"],
@@ -247,6 +260,9 @@ _EDGE_SPECS = [
     ("theme", "mcp-page", "配色令牌", "dashed"),
 
     ("api-chat", "models", "消息落库", "primary"),
+    ("api-chat", "memory-compaction", "load_for_model", "primary"),
+    ("memory-compaction", "models", "读写压缩记录", "primary"),
+    ("memory-compaction", "config", "读 LLM 配置", "dashed"),
     ("api-sessions", "models", "会话元信息", "primary"),
     ("api-config", "models", "LLM 配置", "primary"),
     ("api-mcp", "models", "服务配置", "primary"),
@@ -391,8 +407,9 @@ FLOW = [
     },
     {
         "title": "载入上下文",
-        "detail": "按 session 读完整历史，追加本次用户消息，并用 DB 配置覆盖 .env。",
-        "nodes": ["api-chat", "models", "config"],
+        "detail": "读历史：超预算时先把最老的一段压成摘要（见 chat/history.py），"
+                  "再只发最近一段（见 context.py）；随后追加本次用户消息，并用 DB 配置覆盖 .env。",
+        "nodes": ["api-chat", "memory-compaction", "models", "config"],
     },
     {
         "title": "进入循环",

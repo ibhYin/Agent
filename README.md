@@ -59,6 +59,8 @@ agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
 ├── tools.py           # 工具注册机制 + 4 个示例工具（@tool 装饰器）
 ├── agent.py           # Agentic Loop 主循环（生成器，逐步 yield 事件）
 ├── config.py          # 读取 .env：BASE_URL / API_KEY / MODEL
+├── context.py         # 发送前裁剪：修剪老工具正文 + 只发最近一段（数据库与页面仍完整）
+├── compaction.py      # 把最老的一段压成摘要（模型写 + 规则兜底）
 ├── mcp_server.py      # 对外提供工具：MCP 服务端（stdio + SSE，可复用给本地服务）
 ├── mcp_client.py      # 调用外部工具：MCP 客户端（同步/异步桥接，连接常驻）
 ├── mcp_config.py      # 外部服务来源合并（mcp.json + 数据库）+ MCPHub 路由
@@ -75,12 +77,13 @@ agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
 │   ├── runner.py      #   逐题驱动 agent、按事件流判定、落盘报告
 │   └── compare.py     #   两份报告逐题对比（哪道由错变对 / 由对变错）
 ├── skills/            # 技能文档（每个目录一个 SKILL.md）
-└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react / eval
+└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react / eval / context
 chat/                  # Django 层
 ├── views.py           # 页面 / 会话 / 工具 / 配置 / 历史 / 聊天流 / MCP 服务管理 端点
 ├── a2a_views.py       # A2A 端点：AgentCard / 连接指南 / JSON-RPC / SSE
 ├── urls.py            # 路由表
-├── models.py          # ChatSession + ChatMessage + LLMConfig + MCPServerConfig
+├── models.py          # ChatSession + ChatMessage + ChatCompaction + LLMConfig + MCPServerConfig
+├── history.py         # 发给模型的历史视图：摘要 + 覆盖点之后的消息（压缩的入口）
 ├── crypto.py          # API Key 对称加密（Fernet）
 ├── tests_a2a.py       # A2A 测试：协议层 / 状态机 / 参考客户端
 ├── templates/chat/
@@ -98,6 +101,8 @@ chat/                  # Django 层
         ├── mcp.js     #   MCP 管理页交互
         ├── architecture.js  # 架构图渲染
         └── settings.js#   设置抽屉：LLM / MCP 服务 / 可用工具
+docs/                  # 设计与取舍记录（不是代码）
+└── memory-strategy.md #   上下文策略的每次改动：为什么改 / 改了什么 / 效果 / 结果
 ```
 
 ## 安全设计
@@ -113,7 +118,7 @@ chat/                  # Django 层
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│ 1. 把 完整消息历史 + 工具清单(tools schema) 发给 LLM            │
+│ 1. 把 最近一段历史 + 工具清单(tools schema) 发给 LLM            │
 │ 2. 模型返回：文本？还是"我要调用工具"的请求？                    │
 │    ├─ 没有工具请求 → 文本就是最终回答，结束                     │
 │    └─ 有工具请求 ──→ 3. 执行工具（就是调用 Python 函数）        │
@@ -123,6 +128,30 @@ chat/                  # Django 层
 ```
 
 关键点：**模型看不见工具的执行过程**。它只知道对话历史里多了一条 `role="tool"` 的消息。是循环把"想"和"做"连接起来。
+
+### 上下文怎么发给模型（`agent_engine/context.py` + `chat/history.py`）
+
+会话历史只增不减，而每一轮都把整段重发一遍，prompt 成本按轮数平方级增长，最后会在某一轮撞上模型的上下文窗口——表现是"聊到某天突然每句都报错"。所以发出去的那一份要经过三层，**保真度从高到低**：
+
+```
+最近 2 轮            原文，一个字不动（模型正在用）
+更早的工具正文        超过 4000 字符的，改成「头 1500 + 省略标记 + 尾 500」
+最老的一大段          模型压成一条摘要，落库，之后逐轮复用
+```
+
+三条入口共用的规则：
+
+| 规则 | 为什么 |
+|---|---|
+| 切点只落在用户发言上 | 切在工具调用与返回中间会产生找不到 `tool_call_id` 的孤立消息，服务商直接 400 |
+| 切点按档位跳（每 4 句用户发言一档） | 每轮都往前挪一格，前缀每轮都变，前缀缓存一次都命中不了 |
+| 没超上限就原样返回 | 短会话完全不受影响，也就不破坏缓存 |
+| 摘要落库、带 `covers_until` | 只算一次；每轮重算等于每轮多花一次请求，比不压还贵 |
+| 用户发言永不单独丢弃 | 「都用中文」这类开场设定只在第一句里，却决定了后面每一条回答 |
+
+压缩发生在**进入循环之前**，因此本轮的工具结果不会被裁掉；数据库里的 `ChatMessage`、`/chat/history`、右栏回放读的都是完整历史，被处理的只是"这一次发给模型的那一份"。
+
+想看缓存到底有没有命中，看 `done` 事件里的 `usage.cached_tokens`。决策过程、被否决的方案与实测数字见 [`docs/memory-strategy.md`](docs/memory-strategy.md)。
 
 ### 显式思考（ReAct 的 Thought）
 
