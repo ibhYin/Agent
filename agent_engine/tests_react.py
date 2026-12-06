@@ -234,10 +234,12 @@ class ThoughtEventTest(unittest.TestCase):
 
 
 class _Usage:
-    def __init__(self, prompt_tokens, completion_tokens, total_tokens):
+    def __init__(self, prompt_tokens, completion_tokens, total_tokens, cached_tokens=0):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = total_tokens
+        # 支持前缀缓存的服务商会在 prompt_tokens_details 里返回命中数
+        self.prompt_tokens_details = type("Details", (), {"cached_tokens": cached_tokens})()
 
 
 class _UsageChunk:
@@ -284,7 +286,40 @@ class UsageTest(unittest.TestCase):
         done = events[-1]
         self.assertEqual(done["type"], "done")
         self.assertEqual(done["usage"], {
-            "prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42})
+            "prompt_tokens": 30, "completion_tokens": 12,
+            "total_tokens": 42, "cached_tokens": 0})
+
+    def test_cached_tokens_are_accumulated(self):
+        """缓存命中数要能看出来——它是"档位式切点到底有没有生效"的唯一证据。"""
+        class Completions:
+            state = {"i": 0}
+
+            def create(self, **kwargs):
+                i = self.state["i"]
+                self.state["i"] += 1
+                if i == 0:
+                    return iter([
+                        _Chunk(_Delta(tool_calls=[_ToolCall(0, "c1", "calculate",
+                                                            '{"expression":"1+1"}')])),
+                        _UsageChunk(_Usage(500, 10, 510, 100)),
+                    ])
+                return iter([
+                    _Chunk(_Delta(content="结果是 2")),
+                    _UsageChunk(_Usage(500, 10, 510, 300)),
+                ])
+
+        class Client:
+            def __init__(self, *a, **k):
+                self.chat = type("Chat", (), {"completions": Completions()})()
+
+        events = self._run_with(Client)
+        self.assertEqual(events[-1]["usage"]["cached_tokens"], 400)
+
+    def test_service_without_cache_field_reports_zero(self):
+        """服务商不返回 prompt_tokens_details 时不能崩。"""
+        rounds = [[_Chunk(_Delta(content="你好")), _UsageChunk(_Usage(3, 4, 7))]]
+        events = self._run_with(_client(rounds))
+        self.assertEqual(events[-1]["usage"]["cached_tokens"], 0)
 
     def test_done_event_carries_usage(self):
         rounds = [[_Chunk(_Delta(content="你好")), _UsageChunk(_Usage(3, 4, 7))]]

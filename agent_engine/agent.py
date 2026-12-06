@@ -20,6 +20,7 @@ import re
 from openai import OpenAI
 
 from . import config
+from .context import keep_recent, prune_tool_bodies
 from .skills import SkillLibrary, load_skill_tool
 from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool
 
@@ -86,12 +87,22 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     if mcp_hub is not None:
         tools_schema = tools_schema + mcp_hub.connect_all()
 
+    # 上下文处理（见 context.py），两步都不改动调用方的列表：
+    # 1) 老的工具正文换成「头 + 省略标记 + 尾」——体积大头在这里
+    # 2) 修剪完还是超预算，再从最老的一端丢掉整轮，切点按档位跳以保住前缀缓存
+    # 两步都发生在进入循环之前，所以本循环里新追加的工具结果不会被处理掉。
+    messages = prune_tool_bodies(messages)
+    messages = keep_recent(messages)
+
     # 注入防护：system 提示只加入本次请求的本地副本（+ 生成新列表），
     # 不写回调用方的消息历史、不落库
     messages = [{"role": "system", "content": system_prompt}] + messages
 
-    # 一次任务要发多轮请求，token 得累加才是这个任务的真实成本
-    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    # 一次任务要发多轮请求，token 得累加才是这个任务的真实成本。
+    # cached_tokens 单独记：它是"命中了前缀缓存的那部分 prompt"，
+    # 用来验证档位式切点到底有没有让缓存生效（没命中就是 0）。
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0,
+                   "total_tokens": 0, "cached_tokens": 0}
 
     for iteration in range(1, MAX_ITERATIONS + 1):
         # ---------- 第 1 步：调用 LLM（流式） ----------
@@ -173,8 +184,11 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
         # 把本轮 token 累加进任务总计（兼容服务可能不返回 usage，就跳过）
         if usage is not None:
-            for key in total_usage:
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 total_usage[key] += getattr(usage, key, 0) or 0
+            # 缓存命中数：只有在服务商支持前缀缓存且真的命中时才非零
+            details = getattr(usage, "prompt_tokens_details", None)
+            total_usage["cached_tokens"] += getattr(details, "cached_tokens", 0) or 0
 
         # ---------- 第 3 步：判断本轮结果 ----------
         if not tool_calls:
