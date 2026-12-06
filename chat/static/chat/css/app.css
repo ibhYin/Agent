@@ -1463,3 +1463,12 @@ select option { background: var(--panel); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* 系统动作提示（目前只有「上下文压缩」）：一行说明，不可折叠 */
+
+.thought.note {
+  border-style: solid;
+  background: color-mix(in srgb, var(--text-3) 8%, transparent);
+}
+.thought.note .thought-dot { background: var(--text-3); }
+.thought.note .thought-label { color: var(--text-3); }

@@ -226,6 +226,23 @@ const trace = (() => {
     scrollBottom();
   }
 
+  function addNote(text, label = "系统") {
+    // 后端做的一件「不是模型说的话」的事（目前只有上下文压缩）。
+    // 复用思考块的样式，但标签不同、不能折叠：一行就说完，点开没内容。
+    if (!text) return;
+    if (!current) startTurn("");
+
+    const root = ui.el("div", "thought note open");
+    const head = ui.el("div", "thought-head");
+    head.appendChild(ui.el("span", "thought-dot"));
+    head.appendChild(ui.el("span", "thought-label", label));
+    head.appendChild(ui.el("span", "thought-preview", text));
+    root.appendChild(head);
+
+    current.steps.appendChild(root);
+    scrollBottom();
+  }
+
   function addError(message) {
     if (!current) startTurn("");
     const root = ui.el("div", "step error open");
@@ -324,5 +341,5 @@ const trace = (() => {
     updateStats();
   }
 
-  return { init, startTurn, addTool, addThought, finishTool, addError, endTurn, reset, renderHistory };
+  return { init, startTurn, addTool, addThought, addNote, finishTool, addError, endTurn, reset, renderHistory };
 })();

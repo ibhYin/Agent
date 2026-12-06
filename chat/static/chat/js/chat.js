@@ -125,6 +125,15 @@ const chat = (() => {
         trace.addThought(event.content, { synthetic: !!event.synthetic });
         break;
 
+      case "compaction":
+        // 后端在发这条消息之前压了一次上下文：更老的一段已经换成摘要。
+        // 原文仍在数据库里，右栏只是记一笔，免得用户以为历史丢了。
+        trace.addNote(
+          `已把更早的 ${event.covered_messages} 条消息压成一段摘要（${event.summary_chars} 字符）`,
+          "上下文压缩"
+        );
+        break;
+
       case "tool_result":
         trace.finishTool(event.id, event.result);
         setStatus("工具已返回，继续生成…", "busy");
