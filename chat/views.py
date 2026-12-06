@@ -15,6 +15,7 @@
 - POST /chat/mcp/test          试连一个服务并列出它能提供的工具
 """
 import json
+import logging
 import uuid
 from pathlib import Path
 
@@ -30,7 +31,10 @@ from agent_engine.mcp_servers import builtin_specs
 from agent_engine.tools import build_tools_schema
 
 from .crypto import decrypt_secret, encrypt_secret
-from .models import ChatMessage, ChatSession, LLMConfig, MCPServerConfig
+from .history import compaction_info, load_for_model, maybe_compact
+from .models import ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig
+
+logger = logging.getLogger(__name__)
 
 
 def index(request):
@@ -136,6 +140,7 @@ def session_delete(request):
 
     ChatSession.objects.filter(session_id=session_id).delete()
     ChatMessage.objects.filter(session_id=session_id).delete()
+    ChatCompaction.objects.filter(session_id=session_id).delete()
     return JsonResponse({"ok": True})
 
 
@@ -235,8 +240,18 @@ def chat_stream(request):
         "model": db_config.model,
     }
 
-    # 从数据库加载该会话完整历史（OpenAI 格式），再追加本次用户消息
-    history_messages = [m.payload for m in ChatMessage.objects.filter(session_id=session_id)]
+    # 历史太长就先压缩一次（只在这一轮、只压最老的一段；见 chat/history.py）。
+    # 放在加载历史之前：压完的视图才是这一轮真正要发的那份。
+    # 压缩是优化不是主路径：这里再兜一层，任何意外都不许把对话挡在后面。
+    try:
+        compaction = maybe_compact(session_id, llm_config)
+    except Exception:
+        logger.warning("上下文压缩失败，按未压缩继续", exc_info=True)
+        compaction = None
+
+    # 加载要发给模型的历史（最新摘要 + 摘要覆盖点之后的消息），再追加本次用户消息。
+    # 注意这跟 /chat/history 返回的不是一回事：那边永远是完整原文。
+    history_messages = load_for_model(session_id)
     user_message = {"role": "user", "content": user_text}
     history_messages.append(user_message)
     ChatMessage.objects.create(session_id=session_id, role="user", payload=user_message)
@@ -246,6 +261,10 @@ def chat_stream(request):
         # 视图函数返回时连接还没开始用，提前建连会让连接一直悬着不释放。
         hub = MCPHub(timeout=15.0)
         try:
+            # 压缩发生了就通知前端（右栏记一条），前端不认识也不会影响对话
+            info = compaction_info(compaction)
+            if info:
+                yield f"data: {json.dumps({'type': 'compaction', **info}, ensure_ascii=False)}\n\n"
             for event in run_agent(history_messages, llm_config, mcp_hub=hub):
                 # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端会忽略它）
                 if event["type"] == "message":

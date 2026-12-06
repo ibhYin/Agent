@@ -27,6 +27,7 @@ import agent_engine.a2a_protocol as proto
 from agent_engine.mcp_config import MCPHub
 
 from .crypto import decrypt_secret
+from .history import load_for_model, maybe_compact
 from .models import ChatMessage, ChatSession, LLMConfig
 
 logger = logging.getLogger(__name__)
@@ -368,8 +369,14 @@ def _prepare_task(request_id, params: dict):
         session.title = user_text[:80]
     session.save()
 
-    # 历史：该会话已有消息，作为多轮上下文
-    history = [m.payload for m in ChatMessage.objects.filter(session_id=session.session_id)]
+    # 历史：该会话已有消息，作为多轮上下文。
+    # 与网页聊天共用同一套压缩逻辑（chat/history.py）：超预算先压一次最老的，
+    # 再取「摘要 + 覆盖点之后」的那份视图。ChatMessage 里仍是完整原文。
+    try:
+        maybe_compact(session.session_id, _llm_config())
+    except Exception:                       # 压缩失败不影响任务本身
+        logger.warning("上下文压缩失败，按未压缩继续", exc_info=True)
+    history = load_for_model(session.session_id)
 
     task = STORE.create(context_id=session.session_id, message={
         "messageId": message.get("messageId") or proto.new_id("msg"),

@@ -80,3 +80,28 @@ class MCPServerConfig(models.Model):
     class Meta:
         ordering = ["name"]
 
+
+
+class ChatCompaction(models.Model):
+    """一次「把最老的一段压成摘要」的记录。
+
+    为什么单独一张表、而不是往 ChatMessage 里插一条摘要消息：那样
+    `/chat/history` 和右栏回放会把它当成一条真实对话显示出来。
+    压缩是「发给模型时的视图」，不是对话本身，所以单独存。
+
+    covers_until 是已摘要的最后一条 ChatMessage.id。下一轮取历史时，
+    只要取它之后的消息、再把 summary 拼在最前面即可——这就是
+    「摘要只算一次、之后逐轮复用」的全部机制，没有它就得每轮重算摘要。
+    """
+
+    session_id = models.CharField(max_length=64, db_index=True)
+    covers_until = models.BigIntegerField()   # 已摘要到的 ChatMessage.id
+    summary = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+    @classmethod
+    def latest(cls, session_id: str):
+        return cls.objects.filter(session_id=session_id).order_by("-id").first()
