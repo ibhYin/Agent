@@ -17,6 +17,7 @@
 5. 方法名 PascalCase：`SendMessage` / `GetTask` / `ListTasks` / `CancelTask`
 6. 错误 data 改用 google.rpc.ErrorInfo 形态（带 `@type`）
 """
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -112,8 +113,20 @@ class A2ATask:
     history: list[dict] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
-    # 取消标记：执行线程只检查这个布尔值，不强行杀线程
-    cancel_requested: bool = False
+    # 取消标记：执行线程只检查它，不强行杀线程。Event 而不是布尔值，
+    # 是因为 run_agent 的退避等待要能被它立刻唤醒（Event.wait）。
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self.cancel_event.is_set()
+
+    @cancel_requested.setter
+    def cancel_requested(self, value: bool) -> None:
+        if value:
+            self.cancel_event.set()
+        else:
+            self.cancel_event.clear()
     error: str = ""
     # 状态时间戳：必须是"状态最后一次变化"的时间，不是"这次读取"的时间。
     # 早先在 to_dict 里现取 now()，导致同一个任务每次 GetTask 的 timestamp

@@ -261,6 +261,16 @@ const trace = (() => {
   function endTurn(status = "ok") {
     if (!current || current.ended) return;
     current.ended = true;
+    // 本轮没等到结果的工具步骤不能再转圈：停止/出错时标成未完成
+    if (status !== "ok") {
+      for (const step of toolSteps.values()) {
+        if (step.root.classList.contains("running")) {
+          step.root.classList.remove("running");
+          step.root.classList.add("incomplete");
+          step.time.textContent = "未完成";
+        }
+      }
+    }
     if (timer) { clearInterval(timer); timer = null; }
 
     lastDuration = performance.now() - current.startedAt;

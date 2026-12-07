@@ -10,8 +10,8 @@
 - 轮询/等待状态变化
 - 把事件写进任务的 history 与 artifacts
 
-取消不是优先事项，但 `tasks/cancel` 必须诚实：只置标记，由执行循环在
-下一轮迭代边界退出（不强杀线程），状态写成 canceled。
+`tasks/cancel` 只置标记（Event），由 run_agent 在最近的边界退出：退避等待
+立刻醒来、正在接收的流被关闭、后续工具不再执行（正在跑的工具不强杀）。
 """
 import logging
 import threading
@@ -129,13 +129,17 @@ class TaskRunner:
                        else self._mcp_hub_factory())
 
             answer_parts: list[str] = []
-            for event in run_agent(messages, self.llm_config, mcp_hub=hub):
-                if task.cancel_requested:
-                    task.set_state(proto.CANCELED, proto.agent_message(
-                        "任务已按请求取消。", task_id=task.task_id, context_id=task.context_id))
-                    return
-
+            for event in run_agent(messages, self.llm_config, mcp_hub=hub,
+                                   cancel=task.cancel_event):
                 kind = event.get("type")
+                if kind == "cancelled":
+                    # HTTP 的 CancelTask 已先把状态写成 canceled；这里是兜底，
+                    # 覆盖"只置标记没改状态"的调用方
+                    if not task.terminal:
+                        task.set_state(proto.CANCELED, proto.agent_message(
+                            "任务已按请求取消。", task_id=task.task_id,
+                            context_id=task.context_id))
+                    return
                 if kind == "text_delta":
                     answer_parts.append(event.get("content", ""))
                 elif kind == "tool_start":

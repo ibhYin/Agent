@@ -16,6 +16,8 @@
 """
 import json
 import logging
+import queue
+import threading
 import uuid
 from pathlib import Path
 
@@ -24,17 +26,23 @@ from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
-from agent_engine.agent import _ensure_skills, run_agent
+from agent_engine.agent import CancelToken, _ensure_skills, run_agent
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
 from agent_engine.tools import build_tools_schema
 
+from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
 from .history import compaction_info, load_for_model, maybe_compact
 from .models import ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig
 
 logger = logging.getLogger(__name__)
+
+logger = logging.getLogger(__name__)
+
+# SSE 心跳间隔：请求线程最多这么久就做一次断开探测，并发一条心跳
+HEARTBEAT_SECONDS = 1.0
 
 
 def index(request):
@@ -256,33 +264,101 @@ def chat_stream(request):
     history_messages.append(user_message)
     ChatMessage.objects.create(session_id=session_id, role="user", payload=user_message)
 
-    def event_stream():
-        # MCP 连接必须在生成器内部建、内部关：StreamingHttpResponse 是流式的，
-        # 视图函数返回时连接还没开始用，提前建连会让连接一直悬着不释放。
-        hub = MCPHub(timeout=15.0)
-        try:
-            # 压缩发生了就通知前端（右栏记一条），前端不认识也不会影响对话
-            info = compaction_info(compaction)
-            if info:
-                yield f"data: {json.dumps({'type': 'compaction', **info}, ensure_ascii=False)}\n\n"
-            for event in run_agent(history_messages, llm_config, mcp_hub=hub):
-                # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端会忽略它）
-                if event["type"] == "message":
-                    ChatMessage.objects.create(
-                        session_id=session_id,
-                        role=event["message"]["role"],
-                        payload=event["message"],
-                    )
-                # 最终回答只以 "done" 事件出现，之前没落库，导致刷新后答案消失、
-                # 下一轮对话也看不到上一句回答。这里补存一条 assistant 消息。
-                elif event["type"] == "done" and event.get("content"):
-                    payload = {"role": "assistant", "content": event["content"]}
-                    ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        finally:
-            # 客户端中途断开（关页面）时生成器被 close()，这里保证后台线程不泄漏
-            hub.close()
+    def persist(event: dict) -> None:
+        """落库。只在请求线程里调用：sqlite 的写锁跨线程容易撞成 table is locked。"""
+        # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端忽略它）
+        if event["type"] == "message":
+            ChatMessage.objects.create(
+                session_id=session_id,
+                role=event["message"]["role"],
+                payload=event["message"],
+            )
+        # 最终回答只以 "done" 事件出现，之前没落库，导致刷新后答案消失、
+        # 下一轮对话也看不到上一句回答。这里补存一条 assistant 消息。
+        elif event["type"] == "done" and event.get("content"):
+            payload = {"role": "assistant", "content": event["content"]}
+            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
+        # 被取消时已流出一半的回答也存下来，刷新后不至于整句消失
+        elif event["type"] == "cancelled" and event.get("content"):
+            payload = {"role": "assistant", "content": event["content"]}
+            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
 
+    # 压缩发生了就通知前端（右栏记一条），前端不认识也不会影响对话。
+    # 在请求线程里算好：sqlite 的读写在测试环境下只允许请求线程做，线程里再查会撞锁。
+    compaction_event = None
+    info = compaction_info(compaction)
+    if info:
+        compaction_event = {'type': 'compaction', **info}
+
+    def event_stream():
+        # run_agent 放到工作线程里跑，请求线程只负责"转发事件 + 探测断开"。
+        #
+        # 为什么要分线程：wsgiref 在客户端断开时只是吞掉 BrokenPipe 然后返回，
+        # 既不关闭响应生成器也不抛进生成器里。以前直接在请求线程里迭代 run_agent，
+        # 只有 yield 出下一段、写 socket 失败时才可能发现断开——模型沉默半分钟、
+        # 或工具跑得久的时候，用户点了【停止】，后端其实一无所知，照跑不误。
+        #
+        # 现在请求线程最多等 1 秒就做一次断开探测：先读一下请求 socket
+        # （客户端断开时立刻返回 EOF，见 chat/disconnect.py），再写一条 SSE
+        # 注释（心跳）。发现断开就置取消标记并打断正在接收的流，
+        # run_agent 随即退出（见 agent.run_agent）。
+        cancel = CancelToken()
+        events = queue.SimpleQueue()
+        done = object()  # 哨兵：工作线程结束
+
+        def worker():
+            # MCP 连接在工作线程里建、在这里关：它的后台 asyncio 线程由
+            # MCPClient 自己管，但从哪个线程建就从哪个线程收尾最稳妥。
+            hub = MCPHub(timeout=15.0)
+            try:
+                if compaction_event is not None:
+                    events.put(compaction_event)
+                for event in run_agent(history_messages, llm_config, mcp_hub=hub, cancel=cancel):
+                    events.put(event)
+            except Exception:
+                # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等
+                logger.exception("run_agent 执行失败")
+                events.put({"type": "error", "message": "执行出错，请查看服务端日志"})
+            finally:
+                hub.close()
+                events.put(done)
+
+        thread = threading.Thread(target=worker, daemon=True, name=f"chat-{session_id[:8]}")
+        thread.start()
+        try:
+            while True:
+                try:
+                    item = events.get(timeout=HEARTBEAT_SECONDS)
+                except queue.Empty:
+                    if disconnect.client_disconnected(request.environ):
+                        return
+                    # SSE 注释行：浏览器忽略它；写失败（其他 WSGI 服务器）也会断开
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is done:
+                    return
+                persist(item)
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            # 客户端断开或关页面：生成器被关闭。置取消标记，并打断正在接收的流
+            # （模型沉默时 run_agent 卡在 socket read 上，只置标记得等它自己醒来），
+            # 再等工作线程收尾——否则它还会继续跑（花钱）
+            cancel.interrupt()
+            # 等工作线程收尾（它负责关 MCP 连接）。上限 30 秒：正在跑的工具不强杀，
+            # 不能让一个卡住的工具把请求线程永远占住
+            thread.join(timeout=30.0)
+            # 取消后 run_agent 还会补几条事件（没执行的工具的占位结果、半截回答）。
+            # 它们是让历史保持自洽的关键：assistant 的 tool_calls 必须每个都有
+            # 对应的 tool 结果，否则下一轮请求会被接口拒绝。流已经断了，
+            # 所以只落库、不再推送。
+            while True:
+                try:
+                    item = events.get_nowait()
+                except queue.Empty:
+                    break
+                if item is done:
+                    break
+                persist(item)
     return StreamingHttpResponse(event_stream(), content_type="text/event-stream")
 
 

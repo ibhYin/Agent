@@ -52,6 +52,11 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = 'glassbox.urls'
 
+# 让 runserver 能发现客户端断开（原因见 chat/disconnect.py）。
+# 其他 WSGI 服务器不受影响：那里 environ 里没有 raw.socket，探测恒为"仍连接"。
+import chat.disconnect as _chat_disconnect  # noqa: E402
+_chat_disconnect.install()
+
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',

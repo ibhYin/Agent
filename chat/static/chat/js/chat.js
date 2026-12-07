@@ -94,6 +94,11 @@ const chat = (() => {
         ui.scrollToBottom();
         break;
 
+      case "retry":
+        // LLM 临时性失败（限流 / 断连 / 5xx），后端正在退避等待后重试
+        setStatus(`${event.message}，${event.delay} 秒后重试（${event.attempt}/${event.max}）`, "busy");
+        break;
+
       case "tool_start":
         ui.setTyping(currentBubble, false);
         currentBubble = null;
@@ -146,6 +151,13 @@ const chat = (() => {
         trace.addError(event.message);
         trace.endTurn("error");
         setStatus("出错", "error");
+        break;
+
+      case "cancelled":
+        ui.setTyping(currentBubble, false);
+        currentBubble = null;
+        trace.endTurn("stopped");
+        setStatus("已停止");
         break;
 
       case "done":

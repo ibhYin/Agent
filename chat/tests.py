@@ -13,6 +13,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from agent_engine import architecture
+from chat import disconnect, views
 from chat.models import ChatMessage, ChatSession, MCPServerConfig
 
 
@@ -136,6 +137,219 @@ class ChatStreamSessionTest(TestCase):
         users_b = [m["content"] for m in resp_b.json()["messages"] if m["role"] == "user"]
         self.assertEqual(users_a, ["会话 A"])
         self.assertEqual(users_b, ["会话 B"])
+
+
+class ChatStreamDisconnectTest(TestCase):
+    """客户端中途断开：后端要发现、要停下、历史不能留残。
+
+    模拟断开的方式：拿到视图返回的那个生成器，直接 close()。
+    这正是 runserver 下 wsgiref 在写 socket 失败时做的事。
+
+    这是 runserver 下真实会发生的路径（wsgiref 吞掉 BrokenPipe，不关闭生成器），
+    以前完全没有覆盖：断开后 run_agent 照跑，历史里留下"有 tool_calls 却没有
+    工具结果"的 assistant 消息，下一轮请求直接 400。
+    """
+
+    def _open_stream(self):
+        """直接调用视图，返回它交给 StreamingHttpResponse 的那个生成器。
+
+        不走 self.client：响应的 streaming_content 会被包成 map，map 没有 close()。
+        对生成器调用 close()，等价于服务器写 socket 失败时对响应迭代器做的事。
+        """
+        from django.test import RequestFactory
+
+        request = RequestFactory().post(
+            "/chat/stream",
+            data=json.dumps({"session_id": "s1", "message": "嗨"}),
+            content_type="application/json",
+        )
+        captured = {}
+        real_class = views.StreamingHttpResponse
+
+        class Capture(real_class):
+            def __init__(self, streaming_content, *args, **kwargs):
+                captured["gen"] = streaming_content
+                super().__init__(streaming_content, *args, **kwargs)
+
+        with patch("chat.views.StreamingHttpResponse", Capture):
+            views.chat_stream(request)
+        return captured["gen"]
+
+    def _post_stream(self):
+        with patch("chat.views.run_agent") as fake_agent, patch("chat.views.MCPHub"):
+            fake_agent.return_value = iter([{"type": "done", "content": "ok"}])
+            resp = self.client.post(
+                "/chat/stream",
+                data=json.dumps({"session_id": "s1", "message": "嗨"}),
+                content_type="application/json",
+            )
+            b"".join(resp.streaming_content)
+            return fake_agent
+
+    def test_run_agent_runs_with_a_cancel_event(self):
+        """视图必须把一个 threading.Event 传给 run_agent——这是取消的唯一通道。"""
+        import threading
+
+        fake_agent = self._post_stream()
+        cancel = fake_agent.call_args.kwargs["cancel"]
+        self.assertIsInstance(cancel, threading.Event)
+
+    def test_heartbeat_is_emitted_while_model_is_silent(self):
+        """模型沉默超过心跳间隔时，流里要有 SSE 注释行：它既是保活，也是断开探测。"""
+        import threading
+        import time
+
+        def slow_agent(*args, **kwargs):
+            yield {"type": "text_delta", "content": "开"}
+            time.sleep(2.5)  # 比心跳间隔长：期间应当写出心跳
+            yield {"type": "done", "content": "开头"}
+
+        with patch("chat.views.run_agent", slow_agent), patch("chat.views.MCPHub"):
+            resp = self.client.post(
+                "/chat/stream",
+                data=json.dumps({"session_id": "s1", "message": "嗨"}),
+                content_type="application/json",
+            )
+            chunks = list(resp.streaming_content)
+
+        text = b"".join(chunks).decode()
+        self.assertGreaterEqual(text.count(": keep-alive"), 2, text)
+        self.assertIn('"type": "done"', text, "心跳不能影响正常事件的送达")
+
+    def test_cancel_event_is_set_when_client_disconnects(self):
+        """客户端断开（不再读流）：cancel 被置位，run_agent 收到后停下。"""
+        import threading
+
+        seen = {}
+
+        def agent(messages, llm_config, mcp_hub=None, cancel=None):
+            seen["cancel"] = cancel
+            yield {"type": "text_delta", "content": "半句"}
+            # 模拟"模型还在想"：一直等到被取消
+            cancel.wait(timeout=5)
+            seen["woke"] = True
+            yield {"type": "cancelled", "content": "半句"}
+
+        with patch("chat.views.run_agent", agent), patch("chat.views.MCPHub"):
+            resp = self.client.post(
+                "/chat/stream",
+                data=json.dumps({"session_id": "s1", "message": "嗨"}),
+                content_type="application/json",
+            )
+            stream = self._open_stream()
+            first = next(stream)  # 读到半句就断开：不再读、否则直到 done 才会断
+            stream.close()
+
+        self.assertIn("text_delta", first)
+        self.assertTrue(seen["cancel"].is_set())
+        self.assertTrue(seen.get("woke"), "run_agent 必须被立刻唤醒，而不是跑完为止")
+
+    def test_disconnect_persists_partial_answer_and_keeps_history_consistent(self):
+        """断开后：半截回答落库；没执行的工具补占位结果，历史自洽。"""
+        def agent(messages, llm_config, mcp_hub=None, cancel=None):
+            assistant = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "calculate", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "calculate", "arguments": "{}"}},
+            ]}
+            yield {"type": "message", "message": assistant}
+            yield {"type": "message", "message": {"role": "tool", "tool_call_id": "c1", "content": "42"}}
+            # 之后模型沉默：客户端在这期间断开，run_agent 被唤醒后补上第二条结果
+            cancel.wait(timeout=5)
+            yield {"type": "message", "message": {"role": "tool", "tool_call_id": "c2", "content": "（已取消：该工具未执行）"}}
+            yield {"type": "cancelled", "content": ""}
+
+        with patch("chat.views.run_agent", agent), patch("chat.views.MCPHub"):
+            stream = self._open_stream()
+            for chunk in stream:
+                if '"tool_call_id": "c1"' in chunk:
+                    break
+            stream.close()  # 客户端断开
+
+        payloads = [m.payload for m in ChatMessage.objects.filter(session_id="s1").order_by("created_at")]
+        roles = [p["role"] for p in payloads]
+        self.assertEqual(roles, ["user", "assistant", "tool", "tool"])
+        tool_ids = {p["tool_call_id"] for p in payloads if p["role"] == "tool"}
+        self.assertEqual(tool_ids, {"c1", "c2"}, "assistant 的每个 tool_call 都要有结果")
+        self.assertIn("已取消", payloads[-1]["content"])
+
+    def test_worker_crash_becomes_an_error_event(self):
+        """工作线程里的异常到不了请求线程：必须转成 error 事件，而不是让流挂住。"""
+        def boom(*args, **kwargs):
+            yield {"type": "text_delta", "content": "x"}
+            raise RuntimeError("炸了")
+
+        with patch("chat.views.run_agent", boom), patch("chat.views.MCPHub"):
+            resp = self.client.post(
+                "/chat/stream",
+                data=json.dumps({"session_id": "s1", "message": "嗨"}),
+                content_type="application/json",
+            )
+            text = b"".join(resp.streaming_content).decode()
+
+        self.assertIn('"type": "error"', text)
+        self.assertIn("服务端日志", text)
+
+
+class DisconnectProbeTest(TestCase):
+    """chat.disconnect：判断请求方是否已断开。
+
+    用真实 socket 对验证。runserver 的 wsgiref 在客户端断开时既不关闭响应
+    迭代器也不抛异常，写 socket 也探测不出来（心跳进内核缓冲区照样"成功"），
+    只有读才能立刻看出断开——这个模块就是那条"读"。
+    """
+
+    def _pair(self):
+        import socket
+
+        server, client = socket.socketpair()
+        self.addCleanup(server.close)
+        self.addCleanup(client.close)
+        return server, client
+
+    def test_connected_client_is_not_disconnected(self):
+        _, client = self._pair()
+        self.assertFalse(disconnect.client_disconnected({disconnect.SOCKET_KEY: client}))
+
+    def test_peer_close_is_detected(self):
+        """对端正常关闭：recv 返回空字节（EOF）。"""
+        import socket
+
+        server, client = self._pair()
+        client.shutdown(socket.SHUT_WR)
+        self.assertTrue(disconnect.client_disconnected({disconnect.SOCKET_KEY: server}))
+
+    def test_reset_connection_is_detected(self):
+        """对端异常断开（RST）：recv 抛 ConnectionResetError。"""
+        import socket
+
+        server, client = self._pair()
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+        client.close()
+        self.assertTrue(disconnect.client_disconnected({disconnect.SOCKET_KEY: server}))
+
+    def test_probe_does_not_consume_pending_data_and_restores_blocking(self):
+        """探测不能偷吃数据：窥视到的字节要留在缓冲区里，之后仍能完整读到。"""
+        import socket
+
+        x, y = socket.socketpair()
+        self.addCleanup(x.close)
+        self.addCleanup(y.close)
+        y.sendall(b"hello")
+        self.assertFalse(disconnect.client_disconnected({disconnect.SOCKET_KEY: x}), "有数据不等于断开")
+        self.assertTrue(x.getblocking(), "探测后要恢复阻塞模式")
+        self.assertEqual(x.recv(5), b"hello")
+
+    def test_missing_socket_is_treated_as_connected(self):
+        """其他 WSGI 服务器的 environ 里没有 socket：当作仍连接，交给心跳去判断。"""
+        self.assertFalse(disconnect.client_disconnected({}))
+        self.assertFalse(disconnect.client_disconnected(None))
+
+    def test_patch_exposes_socket_and_is_idempotent(self):
+        from django.core.servers.basehttp import WSGIRequestHandler
+
+        disconnect.install()
+        disconnect.install()  # 重复安装不应再包一层
+        self.assertTrue(getattr(WSGIRequestHandler.get_environ, "_exposes_socket", False))
 
 
 class SessionMigrationBackfillTest(TestCase):

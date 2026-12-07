@@ -15,8 +15,13 @@ run_agent 是一个生成器，逐步 yield 事件（dict），调用方（Djang
 - 两种情况都会产出 {"type": "thought", ...} 事件，前端右栏统一展示
 """
 import json
+import random
 import re
+import socket
+import threading
+import time
 
+import openai
 from openai import OpenAI
 
 from . import config
@@ -51,17 +56,23 @@ def _ensure_skills() -> str:
     return _SKILL_LIBRARY.prompt_block()
 
 
-def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None):
+def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None,
+              cancel: threading.Event | None = None):
     """消息历史 -> 事件流。事件类型：
     - {"type":"text_delta","content"}   模型输出文本分片（前端打字机效果）
     - {"type":"tool_start","id","name","args","source"}  开始执行某个工具
     - {"type":"tool_result","id","name","result","source"}  工具执行结果
     - {"type":"message","message"}  一条已完成的 OpenAI 格式消息（调用方用于持久化，前端忽略）
+    - {"type":"retry","attempt","max","delay","message"}  LLM 临时性失败，等待后重试
     - {"type":"done","content"}     最终回答，循环结束
+    - {"type":"cancelled","content"}  被取消；content 是中断前已生成的回答（可能为空）
     - {"type":"error","message"}    出错（配置错误 / API 错误 / 超过迭代上限）
 
     mcp_hub：可选的 MCPHub（agent_engine/mcp_config.py）。传入时把外部 MCP 服务的
     工具合并进 tools schema，执行时按工具名路由回去；不传则行为与从前完全一致。
+
+    cancel：可选的 threading.Event。置位后在最近的边界退出：退避等待立刻结束、
+    正在接收的流被关闭、不再执行后续工具。正在跑的工具会跑完（不强杀）。
     """
     cfg = config.get_config(llm_config)
     if not cfg["api_key"]:
@@ -103,58 +114,106 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     # 用来验证档位式切点到底有没有让缓存生效（没命中就是 0）。
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0,
                    "total_tokens": 0, "cached_tokens": 0}
+    # 不支持 stream_options 的兼容服务，后续轮次都不再带这个参数（省掉每轮多一次失败）
+    with_usage = True
 
     for iteration in range(1, MAX_ITERATIONS + 1):
-        # ---------- 第 1 步：调用 LLM（流式） ----------
+        # 取消在迭代边界生效：退避等待期间、流式接收的每个分片、工具之间都会再检查
+        if _is_cancelled(cancel):
+            yield {"type": "cancelled", "content": ""}
+            return
+
         # 发送前剥掉本项目的私有字段（reasoning），模型只认标准字段。
         outgoing = [_sanitize_for_llm(m) for m in messages]
-        try:
-            stream = client.chat.completions.create(
-                model=cfg["model"],
-                messages=outgoing,
-                tools=tools_schema,
-                stream=True,
-                # 让服务端在流末尾带一条 usage，评测要统计 token。
-                # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
-                stream_options={"include_usage": True},
-            )
-        except Exception:
-            try:
-                stream = client.chat.completions.create(
-                    model=cfg["model"], messages=outgoing, tools=tools_schema, stream=True)
-            except Exception as e:
-                yield {"type": "error", "message": _friendly_error(e)}
-                return
 
-        # ---------- 第 2 步：聚合流式分片 ----------
+        # ---------- 第 2 步用的累加器 ----------
         # 文本按顺序累加；工具调用的参数是分片传输的，按 index 聚合成完整 JSON；
         # 推理模型的思考在 reasoning_content，普通模型则靠 "Thought:" 文本前缀。
         content_parts = []
         reasoning_parts = []
         tool_calls: dict[int, dict] = {}
         usage = None
-        for chunk in stream:
-            # usage 只在最后一条带 choices 为空的 chunk 里出现
-            if getattr(chunk, "usage", None):
-                usage = chunk.usage
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta is None:
-                continue
-            # 原生推理字段（DeepSeek-R1 / o1 等）优先
-            reasoning = getattr(delta, "reasoning_content", None)
-            if reasoning:
-                reasoning_parts.append(reasoning)
-            if delta.content:
-                content_parts.append(delta.content)
-                yield {"type": "text_delta", "content": delta.content}
-            for tc in delta.tool_calls or []:
-                entry = tool_calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
-                if tc.id:
-                    entry["id"] = tc.id
-                if tc.function and tc.function.name:
-                    entry["name"] = tc.function.name
-                if tc.function and tc.function.arguments:
-                    entry["arguments"] += tc.function.arguments
+        attempt = 0  # 已经重试了几次
+
+        # ---------- 第 1 步：调用 LLM（流式），临时性失败按指数退避重试 ----------
+        while True:
+            kwargs = dict(model=cfg["model"], messages=outgoing, tools=tools_schema, stream=True)
+            if with_usage:
+                # 让服务端在流末尾带一条 usage，评测要统计 token。
+                # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
+                kwargs["stream_options"] = {"include_usage": True}
+            try:
+                stream = client.chat.completions.create(**kwargs)
+            except Exception as e:
+                delay = _retry_delay(e, attempt + 1)
+                if delay is not None:
+                    attempt += 1
+                    # 退避等待期间被取消：立刻醒来，按取消退出
+                    if (yield from _wait_to_retry(cancel, attempt, delay, e)):
+                        continue
+                    yield {"type": "cancelled", "content": ""}
+                    return
+                # 兼容服务可能不认 stream_options（本地构造请求就抛 TypeError，
+                # 或服务端回 4xx）。只在"像这个参数惹的祸"时去掉它重发一次，
+                # 不能对所有错误都回退：401 这样会多发一次注定失败的请求。
+                if with_usage and _rejects_stream_options(e):
+                    with_usage = False
+                    continue
+                yield {"type": "error", "message": _friendly_error(e)}
+                return
+
+            # ---------- 第 2 步：聚合流式分片 ----------
+            # 发起成功不等于能读完：首个分片到达之前连接断掉，错误要迭代时才抛出来。
+            # 一个分片都没收到就断了，等同于发起失败，同样走重试。
+            if isinstance(cancel, CancelToken):
+                cancel._register(stream)
+            try:
+                for chunk in stream:
+                    if _is_cancelled(cancel):
+                        yield {"type": "cancelled", "content": "".join(content_parts)}
+                        return
+                    # usage 只在最后一条带 choices 为空的 chunk 里出现
+                    if getattr(chunk, "usage", None):
+                        usage = chunk.usage
+                    delta = chunk.choices[0].delta if chunk.choices else None
+                    if delta is None:
+                        continue
+                    # 原生推理字段（DeepSeek-R1 / o1 等）优先
+                    reasoning = getattr(delta, "reasoning_content", None)
+                    if reasoning:
+                        reasoning_parts.append(reasoning)
+                    if delta.content:
+                        content_parts.append(delta.content)
+                        yield {"type": "text_delta", "content": delta.content}
+                    for tc in delta.tool_calls or []:
+                        entry = tool_calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                        if tc.id:
+                            entry["id"] = tc.id
+                        if tc.function and tc.function.name:
+                            entry["name"] = tc.function.name
+                        if tc.function and tc.function.arguments:
+                            entry["arguments"] += tc.function.arguments
+            except Exception as e:
+                _close_stream(stream)
+                # 流是被取消打断的（底层响应被关）：按取消处理，不当成错误
+                if _is_cancelled(cancel):
+                    yield {"type": "cancelled", "content": "".join(content_parts)}
+                    return
+                delay = _retry_delay(e, attempt + 1)
+                received = bool(content_parts or reasoning_parts or tool_calls)
+                if received or delay is None:
+                    # 已经有文字流到中栏了：重来会把同一段话重复显示一遍，直接报错
+                    yield {"type": "error", "message": _friendly_error(e)}
+                    return
+                attempt += 1
+                if (yield from _wait_to_retry(cancel, attempt, delay, e)):
+                    continue
+                yield {"type": "cancelled", "content": ""}
+                return
+            finally:
+                if isinstance(cancel, CancelToken):
+                    cancel._unregister(stream)
+            break
 
         # 思考 = 原生 reasoning_content / "Thought:" 前缀 / 调工具那一轮正文本身
         full_content = "".join(content_parts)
@@ -223,7 +282,18 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
         # ---------- 第 5 步：逐个执行工具，结果回填 ----------
         # 模型"看不见"工具执行过程，全靠这条 role="tool" 消息 —— 这是 agent 的核心机制
-        for tc in tool_calls.values():
+        pending = list(tool_calls.values())
+        for index, tc in enumerate(pending):
+            # 工具之间检查取消：剩下的不执行。但上面那条 assistant 消息带着 tool_calls，
+            # 每一个都必须有对应的 tool 结果，否则下一轮请求会被接口直接拒绝（400）。
+            # 所以给没执行的工具补一条说明性结果，让历史保持自洽。
+            if _is_cancelled(cancel):
+                for skipped in pending[index:]:
+                    skipped_message = _skipped_tool_message(skipped)
+                    messages.append(skipped_message)
+                    yield {"type": "message", "message": skipped_message}
+                yield {"type": "cancelled", "content": ""}
+                return
             source = "mcp" if (mcp_hub is not None and mcp_hub.has(tc["name"])) else "local"
             yield {"type": "tool_start", "id": tc["id"], "name": tc["name"], "args": tc["arguments"], "source": source}
             if source == "mcp":
@@ -353,7 +423,9 @@ def _http_client():
 
 
 def _make_client(base_url: str, api_key: str):
-    return OpenAI(base_url=base_url, api_key=api_key, http_client=_http_client())
+    # max_retries=0：重试由 run_agent 自己做（可见、可取消、带退避）。
+    # SDK 内部默认也会重试 2 次，两层叠加既不可控也看不见，这里关掉。
+    return OpenAI(base_url=base_url, api_key=api_key, http_client=_http_client(), max_retries=0)
 
 
 def _run_mcp_tool(mcp_hub, name: str, arguments_json: str) -> str:
@@ -381,3 +453,172 @@ def _friendly_error(e: Exception) -> str:
     if "tool" in msg.lower() or "function" in msg.lower():
         return f"该模型可能不支持工具调用，请在 .env 中更换支持 function calling 的模型。原始错误：{msg}"
     return f"请求 LLM 失败：{msg}"
+
+
+# ---------------------------------------------------------------------------
+# 重试与取消
+# ---------------------------------------------------------------------------
+
+class CancelToken(threading.Event):
+    """取消标记（threading.Event），外加"取消时关掉正在接收的流"的能力。
+
+    为什么需要它：模型沉默时 run_agent 阻塞在 socket read 里等下一个分片，
+    只在分片之间检查标记是不够的——沉默 60 秒就得等 60 秒。请求线程发现客户端
+    断开后调用 interrupt()：置位，并关掉底层 HTTP 响应，阻塞的 read 立刻以
+    异常返回，run_agent 随即发现"已取消"并退出。
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._active = None  # 当前正在接收的流
+
+    def _register(self, stream) -> None:
+        with self._lock:
+            self._active = stream
+            already = self.is_set()
+        if already:  # 登记前就被取消了：直接关掉，别再去读
+            _close_stream(stream)
+
+    def _unregister(self, stream) -> None:
+        with self._lock:
+            if self._active is stream:
+                self._active = None
+
+    def interrupt(self) -> None:
+        """置位并打断正在接收的流。可重复调用。"""
+        self.set()
+        with self._lock:
+            stream, self._active = self._active, None
+        if stream is not None:
+            _close_stream(stream)
+
+
+MAX_RETRIES = 3            # 首次失败后最多再试 3 次
+RETRY_BASE_DELAY = 0.8     # 秒
+RETRY_MAX_DELAY = 8.0      # 秒，单次等待上限
+
+
+def _is_cancelled(cancel) -> bool:
+    return cancel is not None and cancel.is_set()
+
+
+def _close_stream(stream) -> None:
+    """立刻打断一个正在接收的流，释放连接。
+
+    关的是**底层 socket**，不是 httpx 的 response：工作线程此刻卡在
+    socket.recv 上，而 httpx.Response.close() 走连接池，只是把连接标记为
+    关闭并归还，不会去动一个正被另一个线程读着的 socket（实测：关了之后
+    工作线程的栈纹丝不动）。对 socket 做 shutdown 才能让阻塞中的 recv
+    立刻返回——实测 0.0 秒退出。
+
+    取不到 socket 时（别的 HTTP 后端、测试桩）退回逐层调 close()。
+    """
+    sock = _stream_socket(stream)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # 已经关了
+        try:
+            sock.close()
+        except OSError:
+            pass
+        return
+    for target in (getattr(stream, "response", None), stream):
+        closer = getattr(target, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+
+def _stream_socket(stream):
+    """取流背后的 socket（httpcore 放在 response.extensions 里的 network_stream
+    持有它）；拿不到返回 None。"""
+    response = getattr(stream, "response", None)
+    network = (getattr(response, "extensions", None) or {}).get("network_stream")
+    sock = getattr(network, "_sock", None) or getattr(network, "sock", None)
+    return sock if isinstance(sock, socket.socket) else None
+
+
+def _skipped_tool_message(tc: dict) -> dict:
+    """取消时给没执行的工具补的结果（见 run_agent 第 5 步）。"""
+    return {"role": "tool", "tool_call_id": tc["id"], "content": "（已取消：该工具未执行）"}
+
+
+def _retry_delay(e: Exception, attempt: int) -> float | None:
+    """临时性错误 -> 等待秒数；不该重试的错误 -> None。
+
+    attempt 是即将进行的第几次重试（从 1 起）。等待时长按 2 的幂增长并带抖动：
+    固定间隔会让同时失败的请求步调一致，服务刚恢复就被同一批请求再打满。
+    服务端给了 Retry-After 就听它的（它最清楚自己什么时候恢复）。
+    """
+    if not _is_retryable(e) or attempt > MAX_RETRIES:
+        return None
+    retry_after = _retry_after(e)
+    if retry_after is not None:
+        return min(retry_after, RETRY_MAX_DELAY)
+    backoff = RETRY_BASE_DELAY * (2 ** (attempt - 1))
+    # 抖动取 [0.5x, 1x)：平均值略低于名义值，上限不会被抖动突破
+    return backoff * (0.5 + 0.5 * random.random())
+
+
+def _retry_after(e: Exception) -> float | None:
+    """读服务端的 Retry-After 头；没有或读不到返回 None。"""
+    headers = getattr(e, "response", None)
+    headers = getattr(headers, "headers", None)
+    if headers is None:
+        return None
+    try:
+        return float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_retryable(e: Exception) -> bool:
+    """连接失败 / 超时 / 429 / 408 / 409 / 5xx 值得再试；401、404、参数错误重试也没用。"""
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        return status in (408, 409, 429) or 500 <= status < 600
+    # 没有 status_code 的多半是连接层失败（断连、超时、DNS）：SDK 把它们都归到
+    # APIConnectionError 下。其余的（响应解析失败、本地 TypeError）重试也没用。
+    return isinstance(e, openai.APIConnectionError)
+
+
+def _rejects_stream_options(e: Exception) -> bool:
+    """判断错误是不是 stream_options 参数引起的（兼容服务不支持它）。
+
+    只看两类：本地抛的 TypeError（SDK 或测试桩不认这个关键字），以及 400/422
+    这类"请求本身有问题"的 4xx。401/404/429 不算——那是密钥、地址、限流的问题，
+    去掉参数重发也不会好。
+    """
+    if isinstance(e, TypeError):
+        return True
+    status = getattr(e, "status_code", None)
+    return status in (400, 422)
+
+
+def _retry_message(e: Exception) -> str:
+    """重试提示里给用户看的那一句：状态码或异常名，不带完整堆栈。"""
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        return f"LLM 服务返回 {status}"
+    return f"连接 LLM 服务失败（{type(e).__name__}）"
+
+
+def _wait_to_retry(cancel, attempt: int, delay: float, e: Exception):
+    """生成器：先 yield 一条 retry 事件，再等待 delay 秒。
+
+    返回 True 表示等完了、可以重试；False 表示等待期间被取消。
+    Event.wait 会在被置位的那一瞬间返回，所以取消不用等退避结束。
+    """
+    yield {"type": "retry", "attempt": attempt, "max": MAX_RETRIES, "delay": round(delay, 1),
+           "message": _retry_message(e)}
+    if cancel is not None:
+        if cancel.wait(delay):
+            return False
+        return True
+    time.sleep(delay)
+    return True

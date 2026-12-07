@@ -8,8 +8,12 @@
 以及配套的：思考要从正文剥离、私有字段发送前要剥掉、thought 事件出现在
 tool_start 之前。
 """
+import threading
+import time
 import unittest
 from unittest.mock import patch
+
+import openai
 
 import agent_engine.agent as agent_mod
 
@@ -357,6 +361,332 @@ class UsageTest(unittest.TestCase):
         events = self._run_with(_client(rounds))
         self.assertEqual(events[-1]["type"], "done")
         self.assertEqual(events[-1]["usage"]["total_tokens"], 0)
+
+
+class _HttpError(Exception):
+    """长得像 openai.APIStatusError 的异常：只靠 status_code 区分。"""
+
+    def __init__(self, status):
+        super().__init__(f"Error code: {status} - upstream says no")
+        self.status_code = status
+
+
+class _ConnError(openai.APIConnectionError):
+    """连接层异常（SDK 的类，不需要自己拼 request 参数）。"""
+
+    def __init__(self):
+        import httpx
+
+        super().__init__(request=httpx.Request("POST", "http://x"))
+
+
+class RetryTest(unittest.TestCase):
+    """指数退避重试：只重试临时性错误，等待带抖动且可被取消打断。"""
+
+    def setUp(self):
+        # 不真的睡：退避等待会让测试拖上好几秒
+        patcher = patch.object(agent_mod.time, "sleep", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _client(self, outcomes):
+        """outcomes：每次 create() 的结果，异常类会被抛出，列表被当作流返回。"""
+        state = {"i": 0, "kwargs": []}
+
+        class Completions:
+            def create(self, **kwargs):
+                state["kwargs"].append(kwargs)
+                item = outcomes[min(state["i"], len(outcomes) - 1)]
+                state["i"] += 1
+                if isinstance(item, BaseException):
+                    raise item
+                # 列表 = 正常的分片流；其他可迭代对象 = 自定义的"坏流"
+                return iter(item) if isinstance(item, list) else item
+
+        class Client:
+            def __init__(self, *a, **k):
+                self.chat = type("Chat", (), {"completions": Completions()})()
+
+        return Client, state
+
+    def _run(self, outcomes):
+        client, state = self._client(outcomes)
+        with patch.object(agent_mod, "OpenAI", client):
+            events = list(agent_mod.run_agent(
+                [{"role": "user", "content": "hi"}], CFG))
+        return events, state
+
+    def test_transient_error_is_retried_then_succeeds(self):
+        events, state = self._run([_HttpError(429), [_Chunk(_Delta(content="好了"))]])
+        types = [e["type"] for e in events]
+        self.assertEqual(types, ["retry", "text_delta", "done"])
+        self.assertEqual(len(state["kwargs"]), 2, "第一次 429，重试一次成功")
+        retry = events[0]
+        self.assertEqual((retry["attempt"], retry["max"]), (1, agent_mod.MAX_RETRIES))
+        self.assertIn("429", retry["message"])
+
+    def test_all_transient_status_codes_are_retried(self):
+        for status in (408, 409, 500, 502, 503, 599):
+            events, state = self._run([_HttpError(status), [_Chunk(_Delta(content="ok"))]])
+            self.assertEqual(events[-1]["type"], "done", status)
+            self.assertEqual(len(state["kwargs"]), 2, status)
+
+    def test_connection_error_is_retried(self):
+        # 没有 status_code 的连接层异常，按类名识别；用 SDK 真实的类
+        import httpx
+
+        request = httpx.Request("POST", "http://x/v1/chat/completions")
+        for kind in (openai.APIConnectionError, openai.APITimeoutError):
+            events, state = self._run([kind(request=request), [_Chunk(_Delta(content="ok"))]])
+            self.assertEqual([e["type"] for e in events][:1], ["retry"], kind.__name__)
+            self.assertEqual(events[-1]["type"], "done", kind.__name__)
+
+    def test_permanent_errors_are_not_retried(self):
+        for status in (400, 401, 403, 404, 422):
+            events, state = self._run([_HttpError(status)])
+            self.assertEqual([e["type"] for e in events], ["error"], status)
+            self.assertNotIn("retry", [e["type"] for e in events], status)
+
+    def test_400_falls_back_once_without_stream_options(self):
+        """400 可能就是不认 stream_options：去掉参数重发一次，仍失败才报错。"""
+        events, state = self._run([_HttpError(400)])
+        self.assertEqual(len(state["kwargs"]), 2)
+        self.assertIn("stream_options", state["kwargs"][0])
+        self.assertNotIn("stream_options", state["kwargs"][1])
+
+    def test_401_does_not_trigger_stream_options_fallback(self):
+        """认证失败与参数无关，不能为了回退多发一次注定失败的请求。"""
+        events, state = self._run([_HttpError(401)])
+        self.assertEqual(len(state["kwargs"]), 1)
+
+    def test_gives_up_after_max_retries(self):
+        events, state = self._run([_HttpError(503)])
+        retries = [e for e in events if e["type"] == "retry"]
+        self.assertEqual(len(retries), agent_mod.MAX_RETRIES)
+        self.assertEqual(len(state["kwargs"]), agent_mod.MAX_RETRIES + 1)
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertIn("503", events[-1]["message"])
+
+    def test_backoff_grows_and_stays_under_cap(self):
+        e = _HttpError(503)
+        delays = [agent_mod._retry_delay(e, n) for n in range(1, agent_mod.MAX_RETRIES + 1)]
+        # 抖动范围是 [0.5x, 1x)：第 n 次的名义值是 base * 2^(n-1)
+        base = agent_mod.RETRY_BASE_DELAY
+        for n, d in enumerate(delays, start=1):
+            nominal = base * (2 ** (n - 1))
+            self.assertGreaterEqual(d, nominal * 0.5)
+            self.assertLessEqual(d, nominal)
+            self.assertLessEqual(d, agent_mod.RETRY_MAX_DELAY)
+        self.assertLess(max(delays[:2]), max(delays[1:2]) * 2 + base)
+
+    def test_retry_after_header_wins(self):
+        class Response:
+            headers = {"retry-after": "3"}
+
+        e = _HttpError(429)
+        e.response = Response()
+        self.assertEqual(agent_mod._retry_delay(e, 1), 3.0)
+
+    def test_retry_after_is_capped(self):
+        class Response:
+            headers = {"retry-after": "120"}
+
+        e = _HttpError(429)
+        e.response = Response()
+        self.assertEqual(agent_mod._retry_delay(e, 1), agent_mod.RETRY_MAX_DELAY)
+
+    def test_unparsable_retry_after_falls_back_to_backoff(self):
+        class Response:
+            headers = {"retry-after": "soon"}
+
+        e = _HttpError(429)
+        e.response = Response()
+        self.assertIsNotNone(agent_mod._retry_delay(e, 1))
+
+    def test_stream_breaking_before_first_chunk_is_retried(self):
+        """create() 成功但一个分片都没到就断：等同发起失败，要重试。"""
+        class BrokenStream:
+            def __iter__(self):
+                raise _ConnError()
+                yield
+
+        events, state = self._run([BrokenStream(), [_Chunk(_Delta(content="ok"))]])
+        self.assertEqual(events[0]["type"], "retry")
+        self.assertEqual(events[-1]["type"], "done")
+
+    def test_stream_breaking_after_content_is_not_retried(self):
+        """已经有文字流到中栏了再断：不重试（会重复显示同一段话），直接报错。"""
+        class HalfStream:
+            def __iter__(self):
+                yield _Chunk(_Delta(content="写了一半"))
+                raise _ConnError()
+
+            def close(self):
+                pass
+
+        events, state = self._run([HalfStream()])
+        types = [e["type"] for e in events]
+        self.assertEqual(types, ["text_delta", "error"])
+        self.assertEqual(len(state["kwargs"]), 1)
+
+    def test_unrelated_exception_in_stream_is_not_retried(self):
+        class BadStream:
+            def __iter__(self):
+                raise ValueError("解析出错")
+                yield
+
+        events, state = self._run([BadStream()])
+        self.assertEqual([e["type"] for e in events], ["error"])
+        self.assertEqual(len(state["kwargs"]), 1)
+
+    def test_sdk_internal_retries_are_disabled(self):
+        """SDK 自己也会重试；两层叠加不可控，必须关掉，由 run_agent 统一管。"""
+        import inspect
+
+        source = inspect.getsource(agent_mod._make_client)
+        self.assertIn("max_retries=0", source)
+
+
+class CancelTest(unittest.TestCase):
+    """取消：在最近的边界退出，且不留下残缺的历史。"""
+
+    def _run(self, rounds, cancel):
+        client = _client(rounds)
+        with patch.object(agent_mod, "OpenAI", client):
+            return list(agent_mod.run_agent(
+                [{"role": "user", "content": "hi"}], CFG, cancel=cancel))
+
+    def test_cancel_before_start_emits_cancelled(self):
+        cancel = threading.Event()
+        cancel.set()
+        events = self._run([[_Chunk(_Delta(content="不该出现"))]], cancel)
+        self.assertEqual(events, [{"type": "cancelled", "content": ""}])
+
+    def test_cancel_mid_stream_keeps_partial_text(self):
+        """分片之间发现取消：带上已生成的半截回答退出。"""
+        cancel = threading.Event()
+
+        class Stream:
+            def __iter__(self):
+                yield _Chunk(_Delta(content="前半句"))
+                cancel.set()
+                yield _Chunk(_Delta(content="不该出现"))
+
+        class Client:
+            def __init__(self, *a, **k):
+                completions = type("Completions", (), {"create": staticmethod(lambda **kw: Stream())})
+                self.chat = type("Chat", (), {"completions": completions()})()
+
+        with patch.object(agent_mod, "OpenAI", Client):
+            events = list(agent_mod.run_agent(
+                [{"role": "user", "content": "hi"}], CFG, cancel=cancel))
+        self.assertEqual([e["type"] for e in events], ["text_delta", "cancelled"])
+        self.assertEqual(events[-1]["content"], "前半句")
+
+    def test_interrupt_closes_the_blocked_stream(self):
+        """interrupt() 要关掉底层 HTTP 响应：模型沉默时工作线程卡在 socket read 上，
+        只置标记得等它自己醒来，关掉响应才能立刻打断。"""
+        token = agent_mod.CancelToken()
+        closed = []
+
+        class Response:
+            def close(self):
+                closed.append("response")
+
+        class Stream:
+            response = Response()
+
+            def __iter__(self):
+                yield _Chunk(_Delta(content="开头"))
+                token.wait(timeout=5)  # 模拟沉默：一直阻塞到被取消
+                yield _Chunk(_Delta(content="不该出现"))
+
+            def close(self):
+                closed.append("stream")
+
+        class Client:
+            def __init__(self, *a, **k):
+                completions = type("Completions", (), {"create": staticmethod(lambda **kw: Stream())})
+                self.chat = type("Chat", (), {"completions": completions()})()
+
+        def consume():
+            with patch.object(agent_mod, "OpenAI", Client):
+                return list(agent_mod.run_agent(
+                    [{"role": "user", "content": "hi"}], CFG, cancel=token))
+
+        import threading as _t
+        result = {}
+        thread = _t.Thread(target=lambda: result.update(events=consume()))
+        thread.start()
+        token.wait(timeout=5) is None  # 等工作线程登记好流
+        deadline = time.time() + 5
+        while time.time() < deadline and token._active is None:
+            time.sleep(0.01)
+        token.interrupt()
+        thread.join(timeout=5)
+
+        self.assertFalse(thread.is_alive(), "interrupt 之后工作线程必须退出")
+        self.assertIn("response", closed, "必须关掉底层响应（那才是卡住 read 的东西）")
+        self.assertEqual([e["type"] for e in result["events"]], ["text_delta", "cancelled"])
+        self.assertEqual(result["events"][-1]["content"], "开头")
+
+    def test_register_after_cancel_closes_stream_immediately(self):
+        """登记前就已经被取消：流一建出来就关掉，不再去读。"""
+        token = agent_mod.CancelToken()
+        token.set()
+        closed = []
+        token._register(type("S", (), {"close": lambda self: closed.append(1)})())
+        self.assertEqual(closed, [1])
+
+    def test_cancel_during_backoff_wakes_immediately(self):
+        cancel = threading.Event()
+        waited = []
+
+        def fake_wait(timeout):
+            waited.append(timeout)
+            cancel.set()
+            return True
+
+        cancel.wait = fake_wait
+        client, state = RetryTest()._client([_HttpError(503)])
+        with patch.object(agent_mod, "OpenAI", client):
+            events = list(agent_mod.run_agent(
+                [{"role": "user", "content": "hi"}], CFG, cancel=cancel))
+        self.assertEqual([e["type"] for e in events], ["retry", "cancelled"])
+        self.assertEqual(len(state["kwargs"]), 1, "等待被取消打断，不该真的重试")
+        self.assertTrue(waited, "要经过 Event.wait 才能被立刻唤醒")
+
+    def test_cancel_between_tools_fills_tool_results(self):
+        """取消时没执行的工具要补占位结果，否则下一轮请求会被接口拒绝（400）。"""
+        cancel = threading.Event()
+
+        def first_tool(*args, **kwargs):
+            cancel.set()  # 第一个工具跑完时用户点了停止
+            return "42"
+
+        rounds = [
+            [_Chunk(_Delta(tool_calls=[
+                _ToolCall(0, "c1", "calculate", '{"expression":"1+1"}'),
+                _ToolCall(1, "c2", "calculate", '{"expression":"2+2"}'),
+            ]))],
+            [_Chunk(_Delta(content="不该出现"))],
+        ]
+        with patch.object(agent_mod, "execute_tool", first_tool):
+            events = self._run(rounds, cancel)
+        types = [e["type"] for e in events]
+        self.assertEqual(types[-1], "cancelled")
+        self.assertEqual(types.count("tool_start"), 1, "第二个工具不该执行")
+
+        # 历史：assistant(tool_calls x2) 后面必须正好跟两条 tool 消息
+        messages = [e["message"] for e in events if e["type"] == "message"]
+        assistant = next(m for m in messages if m["role"] == "assistant")
+        tool_msgs = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(assistant["tool_calls"]), 2)
+        self.assertEqual(len(tool_msgs), 2)
+        self.assertEqual({m["tool_call_id"] for m in tool_msgs},
+                         {tc["id"] for tc in assistant["tool_calls"]})
+        self.assertEqual(tool_msgs[0]["content"], "42")
+        self.assertIn("未执行", tool_msgs[1]["content"])
 
 
 if __name__ == "__main__":
