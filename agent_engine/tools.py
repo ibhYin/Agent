@@ -12,17 +12,46 @@ import operator
 from datetime import datetime
 from pathlib import Path
 
-# 工具注册表：工具名 -> 函数
-TOOL_REGISTRY: dict[str, callable] = {}
+# 工具注册表：工具名 -> (函数, 元数据)
+# 元数据目前只有 requires_confirmation：有副作用的工具执行前要用户确认
+# （host-mediated consent，见 agent_engine/approvals.py）。只读工具不必确认。
+TOOL_REGISTRY: dict[str, tuple[callable, dict]] = {}
 
 # 类型注解 -> OpenAI JSON Schema 类型
 _TYPE_MAP = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
 
-def tool(func):
-    """装饰器：把函数注册为工具（函数名 = 工具名）。"""
-    TOOL_REGISTRY[func.__name__] = func
-    return func
+def tool(func=None, *, requires_confirmation: bool = False):
+    """装饰器：把函数注册为工具（函数名 = 工具名）。
+
+    requires_confirmation=True：有副作用的工具，执行前要用户确认
+    （host-mediated consent，见 agent_engine/approvals.py）。
+    只读工具不打扰用户，默认 False。两种用法：
+
+        @tool                      # 普通工具
+        @tool(requires_confirmation=True)   # 需确认工具
+    """
+    def register(f):
+        TOOL_REGISTRY[f.__name__] = (f, {"requires_confirmation": bool(requires_confirmation)})
+        return f
+    # 裸用法 @tool：func 直接传入；带参用法 @tool(...)：返回注册器
+    return register(func) if func is not None else register
+
+
+def requires_confirmation(name: str, registry: dict | None = None) -> bool:
+    """查询一个工具是否需要用户确认。MCP 远程工具在 agent.py 里单独判断。"""
+    registry = TOOL_REGISTRY if registry is None else registry
+    entry = registry.get(name)
+    return bool(entry[1]["requires_confirmation"]) if entry else False
+
+
+def _func_of(entry) -> callable:
+    """兼容两种注册表值：新式 (func, meta) 元组与旧式裸函数。
+
+    本地 MCP 服务各自传自己的注册表（mcp_servers/common.py），目前还是裸函数；
+    schema 生成与执行对两种形态都要能用。
+    """
+    return entry[0] if isinstance(entry, tuple) else entry
 
 
 def build_tools_schema(registry: dict | None = None) -> list[dict]:
@@ -33,7 +62,8 @@ def build_tools_schema(registry: dict | None = None) -> list[dict]:
     """
     registry = TOOL_REGISTRY if registry is None else registry
     schema = []
-    for name, func in registry.items():
+    for name, entry in registry.items():
+        func = _func_of(entry)
         properties, required = {}, []
         for param_name, param in inspect.signature(func).parameters.items():
             properties[param_name] = {
@@ -65,11 +95,11 @@ def execute_tool_result(name: str, arguments: dict, registry: dict | None = None
     任何异常都转成错误文本、绝不向外抛——模型会看到并自行纠正。
     """
     registry = TOOL_REGISTRY if registry is None else registry
-    func = registry.get(name)
-    if func is None:
+    entry = registry.get(name)
+    if entry is None:
         return f"错误：找不到工具 {name}", True
     try:
-        return str(func(**arguments)), False
+        return str(_func_of(entry)(**arguments)), False
     except Exception as e:
         return f"工具执行出错：{type(e).__name__}: {e}", True
 
@@ -141,7 +171,7 @@ def _resolve_safe_path(path: str) -> Path:
     return p
 
 
-@tool
+@tool(requires_confirmation=True)
 def write_file(path: str, content: str) -> str:
     """把内容写入工作区文件（仅限 workspace/ 目录内，使用相对路径，如 "result.txt"），返回写入的文件路径。"""
     p = _resolve_safe_path(path)

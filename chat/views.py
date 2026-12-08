@@ -9,6 +9,7 @@
 - GET  /chat/config            当前生效的 LLM 配置（不含 key 明文）
 - POST /chat/config-save       保存 LLM 配置（key 加密存 DB，空值不覆盖）
 - POST /chat/stream            发送一条消息，SSE 流式返回 agent 的全部过程
+- POST /chat/approve           用户确认一次待执行的工具调用（凭 approval_token）
 - GET  /chat/mcp               外部 MCP 服务配置（文件 + 数据库，env 不回显）
 - POST /chat/mcp/save          新增或更新一个 MCP 服务
 - POST /chat/mcp/delete        删除一个数据库里的 MCP 服务
@@ -27,6 +28,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
 from agent_engine.agent import CancelToken, _ensure_skills, run_agent
+from agent_engine.approvals import ApprovalCoordinator
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
@@ -43,6 +45,12 @@ logger = logging.getLogger(__name__)
 
 # SSE 心跳间隔：请求线程最多这么久就做一次断开探测，并发一条心跳
 HEARTBEAT_SECONDS = 1.0
+
+# 工具确认协调器登记表：session_id -> ApprovalCoordinator。
+# approve 请求与 chat_stream 是两条独立的 HTTP 连接，靠这张表找到
+# "正在等确认的那个流"。聊天流结束时必须摘掉自己（见 event_stream 的 finally）。
+_approval_coordinators: dict[str, "ApprovalCoordinator"] = {}
+_approval_lock = threading.Lock()
 
 
 def index(request):
@@ -303,6 +311,12 @@ def chat_stream(request):
         # 注释（心跳）。发现断开就置取消标记并打断正在接收的流，
         # run_agent 随即退出（见 agent.run_agent）。
         cancel = CancelToken()
+        # 工具确认协调器：run_agent 遇到需确认的工具时阻塞在这里等用户决策，
+        # 前端凭 approval_required 事件里的 token 调 /chat/approve 唤醒它。
+        # 按登记表找到这个流（见模块级 _approval_coordinators 注释）。
+        coordinator = ApprovalCoordinator()
+        with _approval_lock:
+            _approval_coordinators[session_id] = coordinator
         events = queue.SimpleQueue()
         done = object()  # 哨兵：工作线程结束
 
@@ -313,7 +327,8 @@ def chat_stream(request):
             try:
                 if compaction_event is not None:
                     events.put(compaction_event)
-                for event in run_agent(history_messages, llm_config, mcp_hub=hub, cancel=cancel):
+                for event in run_agent(history_messages, llm_config, mcp_hub=hub,
+                                       cancel=cancel, approvals=coordinator):
                     events.put(event)
             except Exception:
                 # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等
@@ -344,6 +359,11 @@ def chat_stream(request):
             # （模型沉默时 run_agent 卡在 socket read 上，只置标记得等它自己醒来），
             # 再等工作线程收尾——否则它还会继续跑（花钱）
             cancel.interrupt()
+            # 确认等待者也要醒：流都没了，决策无处可去。
+            # discard 唤醒后 run_agent 按"未批准"走完收尾（占位结果保持历史自洽）
+            coordinator.discard()
+            with _approval_lock:
+                _approval_coordinators.pop(session_id, None)
             # 等工作线程收尾（它负责关 MCP 连接）。上限 30 秒：正在跑的工具不强杀，
             # 不能让一个卡住的工具把请求线程永远占住
             thread.join(timeout=30.0)
@@ -360,6 +380,42 @@ def chat_stream(request):
                     break
                 persist(item)
     return StreamingHttpResponse(event_stream(), content_type="text/event-stream")
+
+
+# 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；
+# 生产环境应删除该装饰器，并在前端通过 {% csrf_token %} + X-CSRFToken 头校验。
+@csrf_exempt
+def approve_tool(request):
+    """用户对一次待确认的工具调用做出决策。
+
+    POST /chat/approve  {"approval_token": "...", "approved": true|false}
+    前端从 approval_required 事件里拿到 token；approved=false（或字段缺失）
+    一律按拒绝处理——这个端点的默认值必须是"不执行"。
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = _json_body(request)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+
+    token = str(data.get("approval_token", "")).strip()
+    if not token:
+        return JsonResponse({"error": "缺少 approval_token"}, status=400)
+    approved = bool(data.get("approved", False))
+
+    # session_id 只用来定位协调器，决策本身凭 token：token 不认识就直接拒绝，
+    # 不给"猜 session 碰运气"留口子
+    session_id = str(data.get("session_id", ""))[:64].strip()
+    with _approval_lock:
+        coordinator = _approval_coordinators.get(session_id)
+    if coordinator is None:
+        return JsonResponse({"error": "没有正在等待确认的对话流"}, status=404)
+
+    resolved = coordinator.resolve(token, approved)
+    if not resolved:
+        return JsonResponse({"error": "确认请求不存在或已处理（可能已超时）"}, status=404)
+    return JsonResponse({"ok": True, "approved": approved})
 
 
 # ---------------------------------------------------------------------------

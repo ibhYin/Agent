@@ -27,7 +27,8 @@ from openai import OpenAI
 from . import config
 from .context import keep_recent, prune_tool_bodies
 from .skills import SkillLibrary, load_skill_tool
-from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool
+from .approvals import ApprovalCoordinator
+from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool, requires_confirmation
 
 MAX_ITERATIONS = 10
 
@@ -57,11 +58,14 @@ def _ensure_skills() -> str:
 
 
 def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None,
-              cancel: threading.Event | None = None):
+              cancel: threading.Event | None = None,
+              approvals: ApprovalCoordinator | None = None):
     """消息历史 -> 事件流。事件类型：
     - {"type":"text_delta","content"}   模型输出文本分片（前端打字机效果）
     - {"type":"tool_start","id","name","args","source"}  开始执行某个工具
     - {"type":"tool_result","id","name","result","source"}  工具执行结果
+    - {"type":"approval_required","id","name","args","source","approval_token"}  等用户确认
+    - {"type":"approval_done","id","name","approved"}  用户已决策（批准或拒绝）
     - {"type":"message","message"}  一条已完成的 OpenAI 格式消息（调用方用于持久化，前端忽略）
     - {"type":"retry","attempt","max","delay","message"}  LLM 临时性失败，等待后重试
     - {"type":"done","content"}     最终回答，循环结束
@@ -73,6 +77,12 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
     cancel：可选的 threading.Event。置位后在最近的边界退出：退避等待立刻结束、
     正在接收的流被关闭、不再执行后续工具。正在跑的工具会跑完（不强杀）。
+
+    approvals：可选的 ApprovalCoordinator（agent_engine/approvals.py）。
+    传入时，需确认的工具（write_file 等有副作用的本地工具、所有外部 MCP 工具）
+    在执行前先 yield approval_required 事件并阻塞等待用户决策；
+    不传则视为宿主没有确认通道——需确认的工具一律拒绝执行（MCP 的
+    host-mediated consent 语义：没有宿主中介就不该执行有副作用的操作）。
     """
     cfg = config.get_config(llm_config)
     if not cfg["api_key"]:
@@ -295,6 +305,49 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 yield {"type": "cancelled", "content": ""}
                 return
             source = "mcp" if (mcp_hub is not None and mcp_hub.has(tc["name"])) else "local"
+
+            # ---------- 确认环节（host-mediated consent） ----------
+            # 需确认的工具：有副作用的本地工具（注册表标记）+ 所有外部 MCP 工具
+            # （远程服务声明的能力未必可信，一律先过宿主）。
+            needs_confirm = (
+                requires_confirmation(tc["name"]) if source == "local"
+                else True
+            )
+            if needs_confirm:
+                if approvals is None:
+                    # 没有确认通道（如 A2A 服务端调用）：按拒绝处理。
+                    # 这是安全默认——没有宿主中介就不执行有副作用的操作。
+                    result = "（已拒绝：该工具需要用户确认，但当前没有确认通道）"
+                    yield {"type": "tool_start", "id": tc["id"], "name": tc["name"],
+                           "args": tc["arguments"], "source": source}
+                    yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
+                           "result": result, "source": source}
+                    tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
+                    messages.append(tool_message)
+                    yield {"type": "message", "message": tool_message}
+                    continue
+
+                approval = approvals.begin(tc["name"], tc["arguments"], source)
+                # 先登记拿到 token 再发事件：前端凭 token 调 /chat/approve
+                yield {"type": "approval_required", "id": tc["id"], "name": tc["name"],
+                       "args": tc["arguments"], "source": source,
+                       "approval_token": approval.token}
+                approval = approvals.wait(approval)
+                approved = approval.decision is True
+                # 决策结果也进右栏，用户能看到自己刚才点了什么
+                yield {"type": "approval_done", "id": tc["id"], "name": tc["name"],
+                       "approved": approved, "approval_token": approval.token}
+                if not approved:
+                    # 拒绝/超时不执行，结果回传给模型让它自行调整——
+                    # 与工具报错同一套契约，历史保持自洽
+                    result = "（用户拒绝了本次工具调用：请说明你想做什么，或换一种不需要该工具的方式）"
+                    yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
+                           "result": result, "source": source}
+                    tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
+                    messages.append(tool_message)
+                    yield {"type": "message", "message": tool_message}
+                    continue
+
             yield {"type": "tool_start", "id": tc["id"], "name": tc["name"], "args": tc["arguments"], "source": source}
             if source == "mcp":
                 result = _run_mcp_tool(mcp_hub, tc["name"], tc["arguments"])

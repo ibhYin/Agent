@@ -139,6 +139,27 @@ const chat = (() => {
         );
         break;
 
+      case "approval_required":
+        // 有副作用的工具在执行前要用户确认（host-mediated consent）。
+        // 中栏出一张确认卡片，右栏记一条；用户决策前流一直挂起。
+        ui.setTyping(currentBubble, false);
+        currentBubble = null;
+        trace.addApproval({
+          id: event.id,
+          name: event.name,
+          args: event.args,
+          token: event.approval_token,
+          onDecide: (approved) => decideApproval(event, approved),
+        });
+        setStatus(`等待确认：${event.name}`, "busy");
+        break;
+
+      case "approval_done":
+        // 用户已决策（也可能在另一端点过）：把卡片收尾、更新状态
+        trace.finishApproval(event.id, event.approved);
+        setStatus(event.approved ? "已批准，执行工具…" : "已拒绝", "busy");
+        break;
+
       case "tool_result":
         trace.finishTool(event.id, event.result);
         setStatus("工具已返回，继续生成…", "busy");
@@ -219,6 +240,18 @@ const chat = (() => {
 
   function stop() {
     if (controller) controller.abort();
+  }
+
+  async function decideApproval(event, approved) {
+    // 决策按钮点击 -> POST /chat/approve -> 后端唤醒 run_agent。
+    // approval_done 事件由后端流推回来统一收尾，这里不重复改卡片状态，
+    // 只在请求失败时兜底提示（流断掉的情况下按钮 already disabled 无所谓）。
+    try {
+      await api.approveTool(sessionId, event.approval_token, approved);
+    } catch (e) {
+      ui.addError("确认请求失败：" + e.message);
+      setStatus("确认失败", "error");
+    }
   }
 
   function autoGrow(textarea) {

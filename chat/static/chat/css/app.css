@@ -1069,6 +1069,15 @@ select option { background: var(--panel); color: var(--text); }
 }
 .badge.mcp { color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 30%, transparent); background: var(--green-soft); }
 .badge.local { color: var(--text-3); border: 1px solid var(--line); }
+.badge.approval { color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); background: var(--amber-soft); }
+
+/* 工具确认卡片：等待用户决策的步骤（host-mediated consent） */
+.step.approval { border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+.step.approval .step-dot { background: var(--amber); animation: pulse 1.2s infinite; }
+.step.approval .step-head { cursor: default; }
+.step.approval.rejected { border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.step.approval.rejected .step-dot { background: var(--red); animation: none; }
+.approval-btns { display: flex; gap: 8px; }
 
 .step-time {
   font-size: 9.5px;

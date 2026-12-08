@@ -42,6 +42,17 @@ const api = {
   history: (sessionId) =>
     requestJSON(`/chat/history?session_id=${encodeURIComponent(sessionId)}`),
 
+  // 用户确认一次待执行的工具调用（token 来自 approval_required 事件）
+  approveTool: (sessionId, approvalToken, approved) =>
+    requestJSON("/chat/approve", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: sessionId,
+        approval_token: approvalToken,
+        approved: approved,
+      }),
+    }),
+
   tools: (withMcp = false) => requestJSON(`/chat/tools${withMcp ? "?with_mcp=1" : ""}`),
 
   config: () => requestJSON("/chat/config"),

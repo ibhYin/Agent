@@ -166,6 +166,73 @@ const trace = (() => {
     return step;
   }
 
+  function addApproval({ id, name, args, token, onDecide }) {
+    // 确认卡片：右栏提示"这个工具要执行了，等用户点头"。
+    // 批准后走 tool_start -> tool_result 正常流程（由 finishApproval 解锁）。
+    if (!current) startTurn("");
+
+    const root = ui.el("div", "step approval running open");
+    const head = ui.el("div", "step-head");
+
+    head.appendChild(ui.el("span", "step-dot"));
+
+    const nameEl = ui.el("span", "step-name", name);
+    nameEl.title = name;
+    head.appendChild(nameEl);
+    head.appendChild(ui.el("span", "badge approval", "待确认"));
+
+    const time = ui.el("span", "step-time", "");
+    head.appendChild(time);
+
+    const bodyEl = ui.el("div", "step-body");
+    const argsKv = ui.el("div", "kv");
+    argsKv.appendChild(ui.el("div", "kv-label", "参数"));
+    argsKv.appendChild(ui.el("pre", null, preview(args || "{}")));
+    bodyEl.appendChild(argsKv);
+
+    // 决策区：批准走正常流程，拒绝把"拒绝"本身作为结果回传给模型
+    const actions = ui.el("div", "kv approval-actions");
+    actions.appendChild(ui.el("div", "kv-label", "确认"));
+    const btnRow = ui.el("div", "approval-btns");
+    const okBtn = ui.el("button", "btn sm", "批准");
+    okBtn.type = "button";
+    const noBtn = ui.el("button", "btn sm danger", "拒绝");
+    noBtn.type = "button";
+    btnRow.append(okBtn, noBtn);
+    actions.appendChild(btnRow);
+    bodyEl.appendChild(actions);
+
+    okBtn.addEventListener("click", () => { if (onDecide) onDecide(true); });
+    noBtn.addEventListener("click", () => { if (onDecide) onDecide(false); });
+
+    root.append(head, bodyEl);
+    current.steps.appendChild(root);
+
+    if (id) toolSteps.set(id, { root, time, bodyEl, startedAt: performance.now(), isMcp: false, approval: true });
+    scrollBottom();
+  }
+
+  function finishApproval(id, approved) {
+    // 决策到达：锁按钮、摘掉"待确认"样式。批准的话接下来会有 tool_start
+    // 复用这个步骤对象继续走；拒绝则补一行结果说明。
+    const step = toolSteps.get(id);
+    if (!step || !step.approval) return;
+    step.root.classList.remove("running");
+    if (approved) {
+      step.root.classList.remove("approval");
+      const badge = step.root.querySelector(".badge.approval");
+      if (badge) badge.textContent = "已批准";
+    } else {
+      step.root.classList.add("rejected");
+      const badge = step.root.querySelector(".badge.approval");
+      if (badge) badge.textContent = "已拒绝";
+      step.root.classList.remove("open");
+    }
+    const btns = step.root.querySelector(".approval-actions");
+    if (btns) btns.remove();
+    scrollBottom();
+  }
+
   function addThought(text, { historical = false, synthetic = false } = {}) {
     // 思考块：插在工具步骤之前，展示模型"为什么调这个工具"。
     // 默认折叠，避免右栏被思考文字刷屏；用户点开才看。
@@ -351,5 +418,5 @@ const trace = (() => {
     updateStats();
   }
 
-  return { init, startTurn, addTool, addThought, addNote, finishTool, addError, endTurn, reset, renderHistory };
+  return { init, startTurn, addTool, addThought, addNote, addApproval, finishApproval, finishTool, addError, endTurn, reset, renderHistory };
 })();
