@@ -8,6 +8,8 @@ const chat = (() => {
   let busy = false;
   let controller = null;
   let currentBubble = null;
+  // 该会话待恢复的断点 run_id（/chat/runs/pending 查到的）；null = 没有断点
+  let pendingRunId = null;
 
   // ---------- 头部与状态 ----------
 
@@ -68,7 +70,64 @@ const chat = (() => {
       setStatus("加载失败", "error");
     }
 
+    await refreshResumeButton();
+
     document.getElementById("messages").scrollTop = 0;
+  }
+
+  // ---------- 断点续跑 ----------
+
+  async function refreshResumeButton() {
+    // 会话里还有"没跑完的运行"（中断 / 等确认）时显示「继续执行」。
+    // 查询失败就当没有断点——按钮只是便利入口，不该挡住聊天。
+    const btn = document.getElementById("resume-run");
+    pendingRunId = null;
+    btn.hidden = true;
+    if (!sessionId) return;
+    try {
+      const data = await api.pendingRun(sessionId);
+      if (data.run) {
+        pendingRunId = data.run.run_id;
+        btn.querySelector("span").textContent = data.run.state === "awaiting_input"
+          ? "继续执行：有等待确认的任务"
+          : "继续执行上次中断的任务";
+        btn.hidden = false;
+      }
+    } catch (_) { /* 后端没有这个端点或查询失败：不显示按钮 */ }
+  }
+
+  async function resume() {
+    if (!pendingRunId || busy) return;
+    setBusy(true);
+    setStatus("恢复执行…", "busy");
+    currentBubble = null;
+    trace.startTurn("（继续上次中断的任务）");
+    controller = new AbortController();
+
+    try {
+      await api.resumeRun({
+        runId: pendingRunId,
+        onEvent: handleEvent,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (e.name === "AbortError") {
+        trace.endTurn("stopped");
+        setStatus("已停止");
+      } else {
+        ui.addError("恢复失败：" + e.message);
+        trace.addError("恢复失败：" + e.message);
+        trace.endTurn("error");
+        setStatus("恢复失败", "error");
+      }
+    } finally {
+      ui.setTyping(currentBubble, false);
+      setBusy(false);
+      controller = null;
+      sessions.refresh().catch(() => {});
+      // 恢复可能再次中断（用户又停了）：重新查一次断点，决定按钮去留
+      await refreshResumeButton();
+    }
   }
 
   function renderHistory(messages) {
@@ -209,6 +268,9 @@ const chat = (() => {
     setStatus("正在生成…", "busy");
     currentBubble = null;
     trace.startTurn(text);
+    // 新的一轮开始：旧断点不再是会话最新的动静，按钮立即收起
+    pendingRunId = null;
+    document.getElementById("resume-run").hidden = true;
 
     controller = new AbortController();
 
@@ -235,6 +297,8 @@ const chat = (() => {
       controller = null;
       // 会话标题/条数可能被后端更新，刷新左栏与头部
       sessions.refresh().catch(() => {});
+      // 这一轮也可能被中断（点了停止 / 连接断了）：重新查断点，决定按钮去留
+      await refreshResumeButton();
     }
   }
 
@@ -266,6 +330,7 @@ const chat = (() => {
     const sendBtn = document.getElementById("send");
 
     sendBtn.addEventListener("click", () => (busy ? stop() : send()));
+    document.getElementById("resume-run").addEventListener("click", resume);
     input.addEventListener("input", () => autoGrow(input));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

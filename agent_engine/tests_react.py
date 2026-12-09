@@ -375,8 +375,9 @@ class _ConnError(openai.APIConnectionError):
     """连接层异常（SDK 的类，不需要自己拼 request 参数）。"""
 
     def __init__(self):
-        import httpx
-
+        # 用 agent 选定的那个 HTTP 模块：openai 2.x 是 httpx，3.x 是 httpx2，
+        # 写死 httpx 在 3.x 的干净环境里会 ModuleNotFoundError（CI 曾挂在这里）
+        httpx = agent_mod._http_module()
         super().__init__(request=httpx.Request("POST", "http://x"))
 
 
@@ -419,9 +420,9 @@ class RetryTest(unittest.TestCase):
     def test_transient_error_is_retried_then_succeeds(self):
         events, state = self._run([_HttpError(429), [_Chunk(_Delta(content="好了"))]])
         types = [e["type"] for e in events]
-        self.assertEqual(types, ["retry", "text_delta", "done"])
+        self.assertEqual(types, ["checkpoint", "retry", "text_delta", "done"])
         self.assertEqual(len(state["kwargs"]), 2, "第一次 429，重试一次成功")
-        retry = events[0]
+        retry = events[1]
         self.assertEqual((retry["attempt"], retry["max"]), (1, agent_mod.MAX_RETRIES))
         self.assertIn("429", retry["message"])
 
@@ -433,18 +434,18 @@ class RetryTest(unittest.TestCase):
 
     def test_connection_error_is_retried(self):
         # 没有 status_code 的连接层异常，按类名识别；用 SDK 真实的类
-        import httpx
+        httpx = agent_mod._http_module()
 
         request = httpx.Request("POST", "http://x/v1/chat/completions")
         for kind in (openai.APIConnectionError, openai.APITimeoutError):
             events, state = self._run([kind(request=request), [_Chunk(_Delta(content="ok"))]])
-            self.assertEqual([e["type"] for e in events][:1], ["retry"], kind.__name__)
+            self.assertEqual([e["type"] for e in events][:2], ["checkpoint", "retry"], kind.__name__)
             self.assertEqual(events[-1]["type"], "done", kind.__name__)
 
     def test_permanent_errors_are_not_retried(self):
         for status in (400, 401, 403, 404, 422):
             events, state = self._run([_HttpError(status)])
-            self.assertEqual([e["type"] for e in events], ["error"], status)
+            self.assertEqual([e["type"] for e in events], ["checkpoint", "error"], status)
             self.assertNotIn("retry", [e["type"] for e in events], status)
 
     def test_400_falls_back_once_without_stream_options(self):
@@ -511,7 +512,7 @@ class RetryTest(unittest.TestCase):
                 yield
 
         events, state = self._run([BrokenStream(), [_Chunk(_Delta(content="ok"))]])
-        self.assertEqual(events[0]["type"], "retry")
+        self.assertEqual(events[1]["type"], "retry")
         self.assertEqual(events[-1]["type"], "done")
 
     def test_stream_breaking_after_content_is_not_retried(self):
@@ -526,7 +527,7 @@ class RetryTest(unittest.TestCase):
 
         events, state = self._run([HalfStream()])
         types = [e["type"] for e in events]
-        self.assertEqual(types, ["text_delta", "error"])
+        self.assertEqual(types, ["checkpoint", "text_delta", "error"])
         self.assertEqual(len(state["kwargs"]), 1)
 
     def test_unrelated_exception_in_stream_is_not_retried(self):
@@ -536,7 +537,7 @@ class RetryTest(unittest.TestCase):
                 yield
 
         events, state = self._run([BadStream()])
-        self.assertEqual([e["type"] for e in events], ["error"])
+        self.assertEqual([e["type"] for e in events], ["checkpoint", "error"])
         self.assertEqual(len(state["kwargs"]), 1)
 
     def test_sdk_internal_retries_are_disabled(self):
@@ -580,7 +581,7 @@ class CancelTest(unittest.TestCase):
         with patch.object(agent_mod, "OpenAI", Client):
             events = list(agent_mod.run_agent(
                 [{"role": "user", "content": "hi"}], CFG, cancel=cancel))
-        self.assertEqual([e["type"] for e in events], ["text_delta", "cancelled"])
+        self.assertEqual([e["type"] for e in events], ["checkpoint", "text_delta", "cancelled"])
         self.assertEqual(events[-1]["content"], "前半句")
 
     def test_interrupt_closes_the_blocked_stream(self):
@@ -627,7 +628,7 @@ class CancelTest(unittest.TestCase):
 
         self.assertFalse(thread.is_alive(), "interrupt 之后工作线程必须退出")
         self.assertIn("response", closed, "必须关掉底层响应（那才是卡住 read 的东西）")
-        self.assertEqual([e["type"] for e in result["events"]], ["text_delta", "cancelled"])
+        self.assertEqual([e["type"] for e in result["events"]], ["checkpoint", "text_delta", "cancelled"])
         self.assertEqual(result["events"][-1]["content"], "开头")
 
     def test_register_after_cancel_closes_stream_immediately(self):
@@ -652,7 +653,7 @@ class CancelTest(unittest.TestCase):
         with patch.object(agent_mod, "OpenAI", client):
             events = list(agent_mod.run_agent(
                 [{"role": "user", "content": "hi"}], CFG, cancel=cancel))
-        self.assertEqual([e["type"] for e in events], ["retry", "cancelled"])
+        self.assertEqual([e["type"] for e in events], ["checkpoint", "retry", "cancelled"])
         self.assertEqual(len(state["kwargs"]), 1, "等待被取消打断，不该真的重试")
         self.assertTrue(waited, "要经过 Event.wait 才能被立刻唤醒")
 

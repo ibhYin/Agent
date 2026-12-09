@@ -25,6 +25,7 @@ import openai
 from openai import OpenAI
 
 from . import config
+from .checkpoint import ResumePoint, make_checkpoint
 from .context import keep_recent, prune_tool_bodies
 from .skills import SkillLibrary, load_skill_tool
 from .approvals import ApprovalCoordinator
@@ -81,7 +82,9 @@ def get_skill_library() -> SkillLibrary:
 def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None,
               cancel: threading.Event | None = None,
               approvals: ApprovalCoordinator | None = None,
-              skill_mode_resolver=None):
+              skill_mode_resolver=None,
+              resume=None, pause_on_approval: bool = False,
+              extra_user_message: dict | None = None):
     """消息历史 -> 事件流。事件类型：
     - {"type":"text_delta","content"}   模型输出文本分片（前端打字机效果）
     - {"type":"tool_start","id","name","args","source"}  开始执行某个工具
@@ -89,6 +92,8 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     - {"type":"approval_required","id","name","args","source","approval_token"}  等用户确认
     - {"type":"approval_done","id","name","approved"}  用户已决策（批准或拒绝）
     - {"type":"message","message"}  一条已完成的 OpenAI 格式消息（调用方用于持久化，前端忽略）
+    - {"type":"checkpoint",...}     检查点（iteration/usage/awaiting），宿主落库、前端忽略
+    - {"type":"paused",...}         任务暂停在等审批决策（载荷即检查点）；仅 pause_on_approval 时出现
     - {"type":"retry","attempt","max","delay","message"}  LLM 临时性失败，等待后重试
     - {"type":"done","content"}     最终回答，循环结束
     - {"type":"cancelled","content"}  被取消；content 是中断前已生成的回答（可能为空）
@@ -110,6 +115,23 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     控制每个技能的调用策略：explicit/off 的技能不进 system prompt 索引、
     load_skill 拒绝加载（仅用户显式 /命令 可用，见 chat/views.py）。
     不传则全部按 both 处理，引擎独立使用时行为与从前一致。
+
+    resume：可选的断点续跑入参（agent_engine/checkpoint.py::ResumePoint，
+    或其 to_dict 形状的 dict）。宿主从落库的检查点还原：循环从 resume.iteration
+    继续（迭代预算跨中断连续，不重置）、token 累计接着加；上次的工具批次没跑完
+    的话，第一轮跳过 LLM 调用直接补齐缺失的工具结果（已执行的不重跑）；挂起的
+    审批按 resume.awaiting.decision 处理（True 执行 / False 占位拒绝 / None 且
+    传了 approvals 时重新走确认环节）。不传则行为与从前完全一致。
+
+    pause_on_approval：需确认的工具遇到"有宿主但没有同步确认通道"时是否暂停。
+    False（默认）按安全默认拒绝执行（行为不变）；True 时 yield 一条 paused
+    事件（载荷即检查点，awaiting 里是挂起的调用）后结束。A2A 任务用它把
+    INPUT_REQUIRED 状态落地：客户端决策后带 taskId 发消息续跑。
+
+    extra_user_message：恢复时要追加的新用户消息（A2A 续写场景）。必须等未完成
+    的工具批次补完之后再进历史——tool_calls 与结果之间不能夹 user 消息，否则
+    下一轮请求会被接口直接拒绝（400）——所以由引擎在正确时机 append，
+    宿主不要自己塞进 messages。
     """
     cfg = config.get_config(llm_config)
     if not cfg["api_key"]:
@@ -146,180 +168,222 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     # 不写回调用方的消息历史、不落库
     messages = [{"role": "system", "content": system_prompt}] + messages
 
+    # ---------- 断点续跑（resume）----------
+    # 宿主从落库的检查点还原出恢复点。循环前要接上的有三样：迭代预算
+    # 从上次轮次继续数（不重置）、token 累计接着加、未完成的工具批次补跑。
+    resume = resume if isinstance(resume, ResumePoint) else (
+        ResumePoint.from_dict(resume) if resume else None)
+    start_iteration = 1
+    resume_batch: list[dict] | None = None
+    resume_awaiting: dict | None = None
+    extra_message = extra_user_message
+    if resume is not None:
+        start_iteration = max(1, resume.iteration)
+        resume_awaiting = resume.awaiting
+        # 已完成的消息宿主已落库（由宿主重建传入），只有"声明了但还没有
+        # 结果"的调用需要补跑；没有未完成批次说明断在流式输出中，整轮重跑。
+        resume_batch = _unanswered_tool_calls(messages) or None
+        if resume_batch is None and extra_message is not None:
+            # 没有未完成批次：新指令直接进历史，恢复后第一轮 LLM 调用就能看到
+            messages.append(extra_message)
+            yield {"type": "message", "message": extra_message}
+            extra_message = None
+
     # 一次任务要发多轮请求，token 得累加才是这个任务的真实成本。
     # cached_tokens 单独记：它是"命中了前缀缓存的那部分 prompt"，
     # 用来验证档位式切点到底有没有让缓存生效（没命中就是 0）。
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0,
                    "total_tokens": 0, "cached_tokens": 0}
+    if resume is not None and resume.usage:
+        # 续算：上次运行已经花掉的 token 接着累计，成本统计不重不漏
+        for key in total_usage:
+            total_usage[key] = int(resume.usage.get(key) or 0)
     # 不支持 stream_options 的兼容服务，后续轮次都不再带这个参数（省掉每轮多一次失败）
     with_usage = True
 
-    for iteration in range(1, MAX_ITERATIONS + 1):
+    for iteration in range(start_iteration, MAX_ITERATIONS + 1):
         # 取消在迭代边界生效：退避等待期间、流式接收的每个分片、工具之间都会再检查
         if _is_cancelled(cancel):
             yield {"type": "cancelled", "content": ""}
             return
 
-        # 发送前剥掉本项目的私有字段（reasoning），模型只认标准字段。
-        outgoing = [_sanitize_for_llm(m) for m in messages]
+        # 检查点：告诉宿主"跑到哪了"。每条完成的消息宿主已经实时落库，
+        # 这里只需补消息表达不了的游标（轮次预算 / token 累计 / 挂起审批）。
+        # 前端不认识这个事件，忽略即可（同 compaction 事件的先例）。
+        yield {"type": "checkpoint", **make_checkpoint(
+            iteration, total_usage, resume_awaiting)}
 
-        # ---------- 第 2 步用的累加器 ----------
-        # 文本按顺序累加；工具调用的参数是分片传输的，按 index 聚合成完整 JSON；
-        # 推理模型的思考在 reasoning_content，普通模型则靠 "Thought:" 文本前缀。
-        content_parts = []
-        reasoning_parts = []
-        tool_calls: dict[int, dict] = {}
-        usage = None
-        attempt = 0  # 已经重试了几次
+        # 断点续跑：恢复的第一轮可能是"补完上次的工具批次"——上次中断时
+        # assistant 消息已落库、部分工具已执行。跳过 LLM 调用直接进第 5 步，
+        # 只补跑还没有结果的那几个（已执行的不重复产生副作用）。
+        pending: list[dict] | None = None
+        resumed_batch_round = False
+        if resume_batch is not None:
+            pending = resume_batch
+            resume_batch = None
+            resumed_batch_round = True
+        if pending is None:
 
-        # ---------- 第 1 步：调用 LLM（流式），临时性失败按指数退避重试 ----------
-        while True:
-            kwargs = dict(model=cfg["model"], messages=outgoing, tools=tools_schema, stream=True)
-            if with_usage:
-                # 让服务端在流末尾带一条 usage，评测要统计 token。
-                # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
-                kwargs["stream_options"] = {"include_usage": True}
-            try:
-                stream = client.chat.completions.create(**kwargs)
-            except Exception as e:
-                delay = _retry_delay(e, attempt + 1)
-                if delay is not None:
+            # 发送前剥掉本项目的私有字段（reasoning），模型只认标准字段。
+            outgoing = [_sanitize_for_llm(m) for m in messages]
+
+            # ---------- 第 2 步用的累加器 ----------
+            # 文本按顺序累加；工具调用的参数是分片传输的，按 index 聚合成完整 JSON；
+            # 推理模型的思考在 reasoning_content，普通模型则靠 "Thought:" 文本前缀。
+            content_parts = []
+            reasoning_parts = []
+            tool_calls: dict[int, dict] = {}
+            usage = None
+            attempt = 0  # 已经重试了几次
+
+            # ---------- 第 1 步：调用 LLM（流式），临时性失败按指数退避重试 ----------
+            while True:
+                kwargs = dict(model=cfg["model"], messages=outgoing, tools=tools_schema, stream=True)
+                if with_usage:
+                    # 让服务端在流末尾带一条 usage，评测要统计 token。
+                    # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
+                    kwargs["stream_options"] = {"include_usage": True}
+                try:
+                    stream = client.chat.completions.create(**kwargs)
+                except Exception as e:
+                    delay = _retry_delay(e, attempt + 1)
+                    if delay is not None:
+                        attempt += 1
+                        # 退避等待期间被取消：立刻醒来，按取消退出
+                        if (yield from _wait_to_retry(cancel, attempt, delay, e)):
+                            continue
+                        yield {"type": "cancelled", "content": ""}
+                        return
+                    # 兼容服务可能不认 stream_options（本地构造请求就抛 TypeError，
+                    # 或服务端回 4xx）。只在"像这个参数惹的祸"时去掉它重发一次，
+                    # 不能对所有错误都回退：401 这样会多发一次注定失败的请求。
+                    if with_usage and _rejects_stream_options(e):
+                        with_usage = False
+                        continue
+                    yield {"type": "error", "message": _friendly_error(e)}
+                    return
+
+                # ---------- 第 2 步：聚合流式分片 ----------
+                # 发起成功不等于能读完：首个分片到达之前连接断掉，错误要迭代时才抛出来。
+                # 一个分片都没收到就断了，等同于发起失败，同样走重试。
+                if isinstance(cancel, CancelToken):
+                    cancel._register(stream)
+                try:
+                    for chunk in stream:
+                        if _is_cancelled(cancel):
+                            yield {"type": "cancelled", "content": "".join(content_parts)}
+                            return
+                        # usage 只在最后一条带 choices 为空的 chunk 里出现
+                        if getattr(chunk, "usage", None):
+                            usage = chunk.usage
+                        delta = chunk.choices[0].delta if chunk.choices else None
+                        if delta is None:
+                            continue
+                        # 原生推理字段（DeepSeek-R1 / o1 等）优先
+                        reasoning = getattr(delta, "reasoning_content", None)
+                        if reasoning:
+                            reasoning_parts.append(reasoning)
+                        if delta.content:
+                            content_parts.append(delta.content)
+                            yield {"type": "text_delta", "content": delta.content}
+                        for tc in delta.tool_calls or []:
+                            entry = tool_calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                            if tc.id:
+                                entry["id"] = tc.id
+                            if tc.function and tc.function.name:
+                                entry["name"] = tc.function.name
+                            if tc.function and tc.function.arguments:
+                                entry["arguments"] += tc.function.arguments
+                except Exception as e:
+                    _close_stream(stream)
+                    # 流是被取消打断的（底层响应被关）：按取消处理，不当成错误
+                    if _is_cancelled(cancel):
+                        yield {"type": "cancelled", "content": "".join(content_parts)}
+                        return
+                    delay = _retry_delay(e, attempt + 1)
+                    received = bool(content_parts or reasoning_parts or tool_calls)
+                    if received or delay is None:
+                        # 已经有文字流到中栏了：重来会把同一段话重复显示一遍，直接报错
+                        yield {"type": "error", "message": _friendly_error(e)}
+                        return
                     attempt += 1
-                    # 退避等待期间被取消：立刻醒来，按取消退出
                     if (yield from _wait_to_retry(cancel, attempt, delay, e)):
                         continue
                     yield {"type": "cancelled", "content": ""}
                     return
-                # 兼容服务可能不认 stream_options（本地构造请求就抛 TypeError，
-                # 或服务端回 4xx）。只在"像这个参数惹的祸"时去掉它重发一次，
-                # 不能对所有错误都回退：401 这样会多发一次注定失败的请求。
-                if with_usage and _rejects_stream_options(e):
-                    with_usage = False
-                    continue
-                yield {"type": "error", "message": _friendly_error(e)}
+                finally:
+                    if isinstance(cancel, CancelToken):
+                        cancel._unregister(stream)
+                break
+
+            # 思考 = 原生 reasoning_content / "Thought:" 前缀 / 调工具那一轮正文本身
+            full_content = "".join(content_parts)
+            full_reasoning = "".join(reasoning_parts)
+            thought, content_after = _resolve_thought(
+                full_content, full_reasoning, bool(tool_calls))
+
+            # 模型一个字没说就发了工具调用：补一条，别让右栏空着。
+            # synthetic 标记让前端能区分"模型原话"与"系统补记"。
+            synthetic = False
+            if not thought and tool_calls:
+                thought = _fallback_thought([tc["name"] for tc in tool_calls.values()])
+                content_after = full_content
+                synthetic = True
+
+            # 正文是否要把这段文字从回答里摘走。摘走意味着中栏刚才已经流式
+            # 显示过的这段文字需要撤回——它不是答案，是思考。
+            # 补记的思考不是从正文来的，永远不撤回。
+            retract = (not synthetic) and thought != "" and content_after != full_content
+
+            if thought:
+                # remaining：撤回后中栏应当保留的内容。纯思考场景为空串，
+                # 形如 "Thought: 先算一下\n我来计算" 的场景则保留后半句。
+                yield {"type": "thought", "content": thought, "synthetic": synthetic,
+                       "retract": retract, "remaining": content_after if retract else None}
+                content_parts = [content_after]
+
+            # 把本轮 token 累加进任务总计（兼容服务可能不返回 usage，就跳过）
+            if usage is not None:
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    total_usage[key] += getattr(usage, key, 0) or 0
+                # 缓存命中数：只有在服务商支持前缀缓存且真的命中时才非零
+                details = getattr(usage, "prompt_tokens_details", None)
+                total_usage["cached_tokens"] += getattr(details, "cached_tokens", 0) or 0
+
+            # ---------- 第 3 步：判断本轮结果 ----------
+            if not tool_calls:
+                # 模型给出了最终回答，没有工具请求 —— 结束循环
+                yield {"type": "done", "content": "".join(content_parts),
+                       "usage": total_usage}
                 return
 
-            # ---------- 第 2 步：聚合流式分片 ----------
-            # 发起成功不等于能读完：首个分片到达之前连接断掉，错误要迭代时才抛出来。
-            # 一个分片都没收到就断了，等同于发起失败，同样走重试。
-            if isinstance(cancel, CancelToken):
-                cancel._register(stream)
-            try:
-                for chunk in stream:
-                    if _is_cancelled(cancel):
-                        yield {"type": "cancelled", "content": "".join(content_parts)}
-                        return
-                    # usage 只在最后一条带 choices 为空的 chunk 里出现
-                    if getattr(chunk, "usage", None):
-                        usage = chunk.usage
-                    delta = chunk.choices[0].delta if chunk.choices else None
-                    if delta is None:
-                        continue
-                    # 原生推理字段（DeepSeek-R1 / o1 等）优先
-                    reasoning = getattr(delta, "reasoning_content", None)
-                    if reasoning:
-                        reasoning_parts.append(reasoning)
-                    if delta.content:
-                        content_parts.append(delta.content)
-                        yield {"type": "text_delta", "content": delta.content}
-                    for tc in delta.tool_calls or []:
-                        entry = tool_calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
-                        if tc.id:
-                            entry["id"] = tc.id
-                        if tc.function and tc.function.name:
-                            entry["name"] = tc.function.name
-                        if tc.function and tc.function.arguments:
-                            entry["arguments"] += tc.function.arguments
-            except Exception as e:
-                _close_stream(stream)
-                # 流是被取消打断的（底层响应被关）：按取消处理，不当成错误
-                if _is_cancelled(cancel):
-                    yield {"type": "cancelled", "content": "".join(content_parts)}
-                    return
-                delay = _retry_delay(e, attempt + 1)
-                received = bool(content_parts or reasoning_parts or tool_calls)
-                if received or delay is None:
-                    # 已经有文字流到中栏了：重来会把同一段话重复显示一遍，直接报错
-                    yield {"type": "error", "message": _friendly_error(e)}
-                    return
-                attempt += 1
-                if (yield from _wait_to_retry(cancel, attempt, delay, e)):
-                    continue
-                yield {"type": "cancelled", "content": ""}
-                return
-            finally:
-                if isinstance(cancel, CancelToken):
-                    cancel._unregister(stream)
-            break
-
-        # 思考 = 原生 reasoning_content / "Thought:" 前缀 / 调工具那一轮正文本身
-        full_content = "".join(content_parts)
-        full_reasoning = "".join(reasoning_parts)
-        thought, content_after = _resolve_thought(
-            full_content, full_reasoning, bool(tool_calls))
-
-        # 模型一个字没说就发了工具调用：补一条，别让右栏空着。
-        # synthetic 标记让前端能区分"模型原话"与"系统补记"。
-        synthetic = False
-        if not thought and tool_calls:
-            thought = _fallback_thought([tc["name"] for tc in tool_calls.values()])
-            content_after = full_content
-            synthetic = True
-
-        # 正文是否要把这段文字从回答里摘走。摘走意味着中栏刚才已经流式
-        # 显示过的这段文字需要撤回——它不是答案，是思考。
-        # 补记的思考不是从正文来的，永远不撤回。
-        retract = (not synthetic) and thought != "" and content_after != full_content
-
-        if thought:
-            # remaining：撤回后中栏应当保留的内容。纯思考场景为空串，
-            # 形如 "Thought: 先算一下\n我来计算" 的场景则保留后半句。
-            yield {"type": "thought", "content": thought, "synthetic": synthetic,
-                   "retract": retract, "remaining": content_after if retract else None}
-            content_parts = [content_after]
-
-        # 把本轮 token 累加进任务总计（兼容服务可能不返回 usage，就跳过）
-        if usage is not None:
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                total_usage[key] += getattr(usage, key, 0) or 0
-            # 缓存命中数：只有在服务商支持前缀缓存且真的命中时才非零
-            details = getattr(usage, "prompt_tokens_details", None)
-            total_usage["cached_tokens"] += getattr(details, "cached_tokens", 0) or 0
-
-        # ---------- 第 3 步：判断本轮结果 ----------
-        if not tool_calls:
-            # 模型给出了最终回答，没有工具请求 —— 结束循环
-            yield {"type": "done", "content": "".join(content_parts),
-                   "usage": total_usage}
-            return
-
-        # ---------- 第 4 步：模型请求了工具，回填 assistant 消息 ----------
-        # 必须把 tool_calls 原样放回历史，模型才能"看见"自己请求过什么
-        assistant_message = {
-            "role": "assistant",
-            "content": "".join(content_parts) or None,
-            "tool_calls": [
-                {
-                    "id": tc["id"],
-                    "type": "function",
-                    "function": {"name": tc["name"], "arguments": tc["arguments"]},
-                }
-                for tc in tool_calls.values()
-            ],
-        }
-        if thought and not synthetic:
-            # 思考也落进历史，供历史回放时在右栏重建；这是本项目的私有字段，
-            # 发送前会剥掉（见 _sanitize_for_llm），模型只看到 content/tool_calls。
-            #
-            # 补记的思考（synthetic）**不落库**：那不是模型说过的话，
-            # 存进历史后历史回放会把它当成模型原话展示，属于伪造记录。
-            assistant_message["reasoning"] = thought
-        messages.append(assistant_message)
-        yield {"type": "message", "message": assistant_message}
+            # ---------- 第 4 步：模型请求了工具，回填 assistant 消息 ----------
+            # 必须把 tool_calls 原样放回历史，模型才能"看见"自己请求过什么
+            assistant_message = {
+                "role": "assistant",
+                "content": "".join(content_parts) or None,
+                "tool_calls": [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                    }
+                    for tc in tool_calls.values()
+                ],
+            }
+            if thought and not synthetic:
+                # 思考也落进历史，供历史回放时在右栏重建；这是本项目的私有字段，
+                # 发送前会剥掉（见 _sanitize_for_llm），模型只看到 content/tool_calls。
+                #
+                # 补记的思考（synthetic）**不落库**：那不是模型说过的话，
+                # 存进历史后历史回放会把它当成模型原话展示，属于伪造记录。
+                assistant_message["reasoning"] = thought
+            messages.append(assistant_message)
+            yield {"type": "message", "message": assistant_message}
+            pending = list(tool_calls.values())
 
         # ---------- 第 5 步：逐个执行工具，结果回填 ----------
         # 模型"看不见"工具执行过程，全靠这条 role="tool" 消息 —— 这是 agent 的核心机制
-        pending = list(tool_calls.values())
         for index, tc in enumerate(pending):
             # 工具之间检查取消：剩下的不执行。但上面那条 assistant 消息带着 tool_calls，
             # 每一个都必须有对应的 tool 结果，否则下一轮请求会被接口直接拒绝（400）。
@@ -340,40 +404,60 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 requires_confirmation(tc["name"]) if source == "local"
                 else True
             )
+            decision: bool | None = True if not needs_confirm else None
+            asked_user = False
             if needs_confirm:
-                if approvals is None:
-                    # 没有确认通道（如 A2A 服务端调用）：按拒绝处理。
-                    # 这是安全默认——没有宿主中介就不执行有副作用的操作。
-                    result = "（已拒绝：该工具需要用户确认，但当前没有确认通道）"
-                    yield {"type": "tool_start", "id": tc["id"], "name": tc["name"],
-                           "args": tc["arguments"], "source": source}
-                    yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
-                           "result": result, "source": source}
-                    tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
-                    messages.append(tool_message)
-                    yield {"type": "message", "message": tool_message}
-                    continue
+                # 断点续跑：宿主可能已经带来了这次调用的决策（A2A 客户端
+                # 决策后续跑时随 resume.awaiting 传回来）。只对挂起的那次生效。
+                if (resume_awaiting is not None
+                        and resume_awaiting.get("decision") is not None
+                        and tc["id"] == (resume_awaiting.get("tool_call") or {}).get("id")):
+                    decision = bool(resume_awaiting["decision"])
+                elif approvals is not None:
+                    approval = approvals.begin(tc["name"], tc["arguments"], source)
+                    # 先登记拿到 token 再发事件：前端凭 token 调 /chat/approve
+                    yield {"type": "approval_required", "id": tc["id"], "name": tc["name"],
+                           "args": tc["arguments"], "source": source,
+                           "approval_token": approval.token}
+                    approval = approvals.wait(approval)
+                    decision = approval.decision is True
+                    # 决策结果也进右栏，用户能看到自己刚才点了什么
+                    yield {"type": "approval_done", "id": tc["id"], "name": tc["name"],
+                           "approved": decision, "approval_token": approval.token}
+                    asked_user = True
+                elif pause_on_approval:
+                    # 有宿主但没有同步确认通道（A2A 任务）：既不静默执行也不
+                    # 静默拒绝，而是暂停整个任务。此刻历史还不自洽（本批
+                    # tool_calls 还有没结果的），不能只跳过这个工具继续跑，
+                    # 必须整个停下来等客户端决策——决策后带 taskId 发消息，
+                    # 随 resume.awaiting 传回来，从这里接着执行。
+                    awaiting = {"tool_call": {"id": tc["id"], "name": tc["name"],
+                                              "arguments": tc["arguments"]},
+                                "source": source, "decision": None}
+                    yield {"type": "paused", **make_checkpoint(
+                        iteration, total_usage, awaiting)}
+                    return
+                # 什么通道都没有（引擎独立使用）：decision 保持 None，
+                # 走下面的安全默认——拒绝执行。
 
-                approval = approvals.begin(tc["name"], tc["arguments"], source)
-                # 先登记拿到 token 再发事件：前端凭 token 调 /chat/approve
-                yield {"type": "approval_required", "id": tc["id"], "name": tc["name"],
-                       "args": tc["arguments"], "source": source,
-                       "approval_token": approval.token}
-                approval = approvals.wait(approval)
-                approved = approval.decision is True
-                # 决策结果也进右栏，用户能看到自己刚才点了什么
-                yield {"type": "approval_done", "id": tc["id"], "name": tc["name"],
-                       "approved": approved, "approval_token": approval.token}
-                if not approved:
+            if decision is not True:
+                if decision is None:
+                    # 没有确认通道：这是安全默认——没有宿主中介就不该执行有副作用的操作
+                    result = "（已拒绝：该工具需要用户确认，但当前没有确认通道）"
+                else:
                     # 拒绝/超时不执行，结果回传给模型让它自行调整——
                     # 与工具报错同一套契约，历史保持自洽
                     result = "（用户拒绝了本次工具调用：请说明你想做什么，或换一种不需要该工具的方式）"
-                    yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
-                           "result": result, "source": source}
-                    tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
-                    messages.append(tool_message)
-                    yield {"type": "message", "message": tool_message}
-                    continue
+                if not asked_user:
+                    # 无通道拒绝补一条 tool_start：前端能看到"调了什么、为什么被拒"
+                    yield {"type": "tool_start", "id": tc["id"], "name": tc["name"],
+                           "args": tc["arguments"], "source": source}
+                yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
+                       "result": result, "source": source}
+                tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
+                messages.append(tool_message)
+                yield {"type": "message", "message": tool_message}
+                continue
 
             yield {"type": "tool_start", "id": tc["id"], "name": tc["name"], "args": tc["arguments"], "source": source}
             if source == "mcp":
@@ -384,6 +468,18 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
             tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
             messages.append(tool_message)
             yield {"type": "message", "message": tool_message}
+
+        if resumed_batch_round:
+            # 恢复第一轮的批次补完了。挂起审批的决策已消费（后续检查点
+            # 事件不再带 awaiting）；A2A 文本续写的新指令现在才能进历史——
+            # 必须排在所有 tool 结果之后，否则 tool_calls 与结果之间夹了
+            # user 消息，下一轮请求会被接口拒绝（400）。
+            resumed_batch_round = False
+            resume_awaiting = None
+            if extra_message is not None:
+                messages.append(extra_message)
+                yield {"type": "message", "message": extra_message}
+                extra_message = None
 
         # 回到循环开头：模型会看到工具结果，继续回答或调用下一个工具
 
@@ -476,8 +572,8 @@ def _sanitize_for_llm(message: dict) -> dict:
     return out
 
 
-def _http_client():
-    """按 openai 的依赖关系选 HTTP 客户端，并关掉环境变量继承。
+def _http_module():
+    """返回 openai 这个版本真正依赖的 HTTP 模块（httpx 或 httpx2）。
 
     openai 2.x 依赖 httpx，3.x 依赖 httpx2，两者互不兼容（传错直接 TypeError）。
     本机两种情况都可能出现：conda 里是 2.x，干净 venv 里装到的是 3.x。
@@ -485,20 +581,28 @@ def _http_client():
     而不是"先试 httpx2 再回退"——因为 httpx2 也可能作为别家依赖装进来
     （本项目里 mcp 就带它），顺序猜错就会拿到不匹配的那个。
 
-    为什么不用默认值（trust_env=True）：httpx 会读 HTTP(S)_PROXY / NO_PROXY，
-    本机若把 IPv6 回环写成 `[::1]`（NO_PROXY 里很常见），解析端口会抛 InvalidURL，
-    被 SDK 包装后最终显示成"接口地址错误（404）"，把真正原因彻底盖住。
+    单独抽出来是为了让测试也能拿到同一个模块：构造 APIConnectionError 要传
+    它自己的 Request 类型，测试里写死 `import httpx` 在 3.x 环境会直接
+    ModuleNotFoundError（CI 就挂在这上面）。
     """
     import importlib.metadata as metadata
 
     requires = " ".join(metadata.requires("openai") or [])
-    prefers_httpx2 = "httpx2" in requires
-
-    if prefers_httpx2:
+    if "httpx2" in requires:
         import httpx2 as _http
     else:
         import httpx as _http
+    return _http
 
+
+def _http_client():
+    """构造带超时的 HTTP 客户端，并关掉环境变量继承。
+
+    为什么不用默认值（trust_env=True）：httpx 会读 HTTP(S)_PROXY / NO_PROXY，
+    本机若把 IPv6 回环写成 `[::1]`（NO_PROXY 里很常见），解析端口会抛 InvalidURL，
+    被 SDK 包装后最终显示成"接口地址错误（404）"，把真正原因彻底盖住。
+    """
+    _http = _http_module()
     return _http.Client(trust_env=False, timeout=_http.Timeout(120.0, connect=10.0))
 
 
@@ -626,6 +730,34 @@ def _stream_socket(stream):
 def _skipped_tool_message(tc: dict) -> dict:
     """取消时给没执行的工具补的结果（见 run_agent 第 5 步）。"""
     return {"role": "tool", "tool_call_id": tc["id"], "content": "（已取消：该工具未执行）"}
+
+
+def _unanswered_tool_calls(messages: list[dict]) -> list[dict]:
+    """从消息表末尾推导「已声明但还没有结果」的工具调用（断点续跑用）。
+
+    正常历史里每个 tool_call 都紧跟一条 role="tool" 的结果消息，返回空。
+    非空只发生在一次被中断的运行恢复时：assistant 消息已落库、部分工具
+    已执行，剩下的调用要补跑（或按恢复决策占位拒绝），历史才重新自洽。
+
+    扫描规则：从末尾向前走，连续的 tool 结果先收集；遇到带 tool_calls 的
+    assistant 消息就求差集返回；遇到其他角色（user / 不带 tool_calls 的
+    assistant）说明批次早已补完，返回空。
+    """
+    answered: set = set()
+    for msg in reversed(messages):
+        role = msg.get("role") if isinstance(msg, dict) else None
+        if role == "tool":
+            answered.add(msg.get("tool_call_id"))
+            continue
+        if role == "assistant" and msg.get("tool_calls"):
+            declared = []
+            for tc in msg["tool_calls"]:
+                fn = tc.get("function") or {}
+                declared.append({"id": tc.get("id"), "name": fn.get("name"),
+                                 "arguments": fn.get("arguments")})
+            return [tc for tc in declared if tc["id"] not in answered]
+        break
+    return []
 
 
 def _retry_delay(e: Exception, attempt: int) -> float | None:

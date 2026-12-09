@@ -656,6 +656,25 @@ kbd {
 }
 .suggestion:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 
+/* 断点续跑：会话里还有没跑完的运行时，输入框上方出一条「继续执行」 */
+.resume-bar { display: flex; justify-content: center; padding: 6px 14px 0; }
+.resume-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-family: var(--sans);
+  cursor: pointer;
+  transition: filter .15s;
+}
+.resume-run:hover { filter: brightness(1.08); }
+.resume-run[hidden] { display: none; }
+
 /* 消息 */
 
 .msg { display: flex; gap: 11px; margin-bottom: 20px; }

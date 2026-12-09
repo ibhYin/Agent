@@ -795,6 +795,43 @@ python -m agent_engine.eval compare A.json B.json   # 对比两份报告
 python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 ```
 
+## 断点续跑：任务持久化与恢复
+
+一次 agent 运行（聊天的一轮 / 一个 A2A 任务）现在会落到 `AgentRun` 表（`chat/models.py`），被打断后可以从断点接着跑，不用整轮重来。
+
+### 持久化了什么
+
+- **每条完成的消息**：一直就有（`ChatMessage` 逐事件落库），这是恢复历史的数据源
+- **运行游标**（`AgentRun.checkpoint`，引擎每个 `checkpoint` 事件落一次）：
+  - `iteration`：迭代轮次。恢复后从上次轮次继续数，10 轮预算**不重置**
+  - `usage`：累计 token，恢复后接着加，成本统计不重不漏
+  - `awaiting`：暂停在等审批的那次工具调用（A2A 的 INPUT_REQUIRED）
+- **A2A 任务本体**：状态 / history / artifacts / 检查点写穿落库（`TaskStore(persist=...)`），重启后 `GetTask` / `ListTasks` 仍能查到
+
+半截流式文本**故意不存**：那一轮还没执行任何工具（无副作用），恢复时作废重跑本轮调用即可——OpenAI 格式没法从半截 assistant 消息续生成。"未完成工具批次"也不进检查点：最后一条 assistant 消息的 `tool_calls` 里哪些还没结果，从落库消息里就能推导，存一份反而要维护两处一致。
+
+### 恢复的三条入口
+
+| 场景 | 入口 | 语义 |
+|------|------|------|
+| 网页聊天被打断（停止 / 断线 / 进程重启） | 会话里的「继续执行」按钮（`POST /chat/runs/resume`） | 不追加新消息，从断点继续；已执行的**工具不重跑**，没结果的补跑 |
+| A2A 任务暂停等确认（INPUT_REQUIRED） | 带 `taskId` 发消息，data part 传 `{"approved": true/false}` | 决策写进恢复点，同一任务续跑 |
+| A2A 任务被服务重启打断 | 带 `taskId` 发文本消息 | 挂起的调用按拒绝处理，文本作为新指令续跑 |
+
+恢复是**手动触发**的（按钮 / 客户端发消息），服务重启后不会自动拉起烧 token。重启时启动清扫（`chat/apps.py`）把遗留的 running 运行翻成 interrupted；且断点只在仍是会话"最新动静"时可恢复——用户已经开了新一轮的话，旧断点继续跑会把旧回答插到新对话中间。
+
+### 行为变更：A2A 需确认工具从"静默拒绝"改为"暂停等决策"
+
+以前 A2A 任务（没有确认通道）遇到有副作用的工具一律直接拒绝执行。现在改为暂停整个任务（`TASK_STATE_INPUT_REQUIRED`），等客户端决策后续跑——host-mediated consent 从静默降级升级为显式决策。没有带 `taskId` 的多轮对话不受影响（照旧用 `contextId` 开新任务）；执行中（WORKING）的任务依旧不能追加消息。
+
+### 引擎侧接口（`agent_engine/`）
+
+- `checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖 Django
+- `run_agent(..., resume=..., pause_on_approval=..., extra_user_message=...)`：
+  - `resume`：从第 N 轮继续、token 续算、补跑未完成的工具批次、挂起审批按 `decision` 处理
+  - `pause_on_approval=True`：需确认的工具没有同步确认通道时 yield `paused` 事件后结束（A2A 用）
+  - `extra_user_message`：文本续写的新指令由引擎在"工具批次补完之后"插入历史（`tool_calls` 与结果之间夹 user 消息会被接口 400）
+
 ## 故障排查
 
 | 现象 | 原因 | 解决 |
@@ -803,6 +840,7 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 | 404 接口地址错 | Base URL 路径不对 | 对照上表检查 |
 | 提示"该模型可能不支持工具调用" | 模型不支持 function calling | 换模型 |
 | 页面一直"执行中" | 流式响应被中断 | 检查服务商是否支持 SSE 流式，或改用非流式模型 |
+| 「继续执行」按钮不出现 | 断点已过期（之后又聊过新内容）或运行已终结 | 发一条新消息即可；执行中的运行等它结束 |
 
 ## 后续演进方向（当前刻意简化）
 
@@ -814,7 +852,6 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 - 加密密钥独立管理（当前由 Django SECRET_KEY 派生；SECRET_KEY 是仓库里的开发默认值）
 - MCP 自动重连（管理页可手动检测状态，但对话连接失败后不会自动重试）
 - A2A 认证（当前 AgentCard 未声明 securitySchemes，本地服务默认无鉴权）
-- A2A 任务持久化（当前任务存内存，重启丢失；只有对话落了 ChatSession）
 - A2A 推送通知（`capabilities.pushNotifications: false`，未实现 webhook）
 - A2A 流重订阅（未实现 `SubscribeToTask`，流断了只能 `GetTask` 轮询）
 - A2A 其他绑定（只做 JSONRPC；gRPC 与 HTTP+JSON 未实现）

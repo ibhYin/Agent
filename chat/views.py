@@ -10,6 +10,8 @@
 - POST /chat/config-save       保存 LLM 配置（key 加密存 DB，空值不覆盖）
 - POST /chat/stream            发送一条消息，SSE 流式返回 agent 的全部过程
 - POST /chat/approve           用户确认一次待执行的工具调用（凭 approval_token）
+- GET  /chat/runs/pending      会话最近一条可恢复的运行（前端"继续执行"按钮用）
+- POST /chat/runs/resume       从断点恢复一次被中断的运行（SSE，与 /chat/stream 同构）
 - GET  /chat/mcp               外部 MCP 服务配置（文件 + 数据库，env 不回显）
 - POST /chat/mcp/save          新增或更新一个 MCP 服务
 - POST /chat/mcp/delete        删除一个数据库里的 MCP 服务
@@ -32,6 +34,7 @@ from django.views.decorators.csrf import csrf_exempt
 from agent_engine import architecture, config
 from agent_engine.agent import CancelToken, _ensure_skills, get_skill_library, run_agent
 from agent_engine.approvals import ApprovalCoordinator
+from agent_engine.checkpoint import ResumePoint
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
@@ -42,7 +45,7 @@ from agent_engine.tool_digest import tool_digest
 from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
 from .history import compaction_info, load_for_model, maybe_compact
-from .models import ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig, SkillMode
+from .models import AgentRun, ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig, SkillMode
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +274,166 @@ def config_save(request):
     return JsonResponse({"ok": True})
 
 
+def _stream_agent_run(request, *, session_id: str, llm_config: dict,
+                      history_messages: list, run_row=None, resume=None,
+                      prelude: dict | None = None, skill_mode_resolver=None):
+    """跑一次 run_agent 并以 SSE 转发——chat_stream 与断点恢复共用这套机制。
+
+    chat_stream 只负责"准备一次新对话"（会话/配置/历史/斜杠命令），运行
+    机制本身都在这里，两边行为完全一致：
+
+    - run_agent 放到工作线程里跑，请求线程只负责"转发事件 + 探测断开"。
+      为什么要分线程：wsgiref 在客户端断开时只是吞掉 BrokenPipe 然后返回，
+      既不关闭响应生成器也不抛进生成器里。只有 yield 出下一段、写 socket
+      失败时才可能发现断开——模型沉默半分钟、或工具跑得久的时候，用户
+      点了【停止】，后端其实一无所知，照跑不误。现在请求线程最多等 1 秒
+      就做一次断开探测（chat/disconnect.py），发现断开就置取消标记并打断
+      正在接收的流，run_agent 随即退出。
+    - message/done/cancelled 事件落库（只在请求线程写：sqlite 写锁跨线程
+      会撞成 table is locked，工作线程只往队列里放事件）。
+    - checkpoint 事件把运行游标（轮次 / token / 挂起审批）写进 AgentRun，
+      这是断点续跑的持久化层；done/error/cancelled 落运行终态。
+    - 收尾兜底：流结束运行还在 running（没送到终态）就标记 interrupted，
+      可以手动恢复。
+
+    run_row：复用的运行记录（断点恢复）；None 则新建一条 chat 运行。
+    resume：恢复点（checkpoint.ResumePoint）；None = 全新运行。
+    prelude：在任何 agent 事件之前先推给前端的通知（如压缩提示）。
+    """
+    if run_row is not None:
+        run = run_row
+        # 恢复即重新开工：状态翻回 running，旧错误清掉
+        run.state = "running"
+        run.error = ""
+        run.save(update_fields=["state", "error", "updated_at"])
+    else:
+        run = AgentRun.objects.create(
+            run_id=uuid.uuid4().hex, kind="chat", session_id=session_id)
+
+    def persist(event: dict) -> None:
+        """消息落库。只在请求线程里调用：sqlite 的写锁跨线程容易撞成 table is locked。"""
+        # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端忽略它）
+        if event["type"] == "message":
+            ChatMessage.objects.create(
+                session_id=session_id,
+                role=event["message"]["role"],
+                payload=event["message"],
+            )
+        # 最终回答只以 "done" 事件出现，之前没落库，导致刷新后答案消失、
+        # 下一轮对话也看不到上一句回答。这里补存一条 assistant 消息。
+        elif event["type"] == "done" and event.get("content"):
+            payload = {"role": "assistant", "content": event["content"]}
+            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
+        # 被取消时已流出一半的回答也存下来，刷新后不至于整句消失
+        elif event["type"] == "cancelled" and event.get("content"):
+            payload = {"role": "assistant", "content": event["content"]}
+            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
+
+    def track(event: dict) -> None:
+        """运行记录的状态机（与 persist 一样只在请求线程里调用）。"""
+        kind = event.get("type")
+        if kind in ("checkpoint", "paused"):
+            # 运行游标：恢复时宿主从 run.checkpoint 还原 ResumePoint
+            ckpt = {k: v for k, v in event.items() if k != "type"}
+            run.checkpoint = ckpt
+            run.iteration = int(ckpt.get("iteration") or 0)
+            run.usage = ckpt.get("usage") or {}
+        elif kind == "done":
+            run.state = "completed"
+        elif kind == "error":
+            run.error = str(event.get("message") or "执行出错")
+            run.state = "failed"
+        elif kind == "cancelled":
+            # 用户主动停 / 连接断开：半截回答已落库、历史自洽，可手动续跑
+            run.state = "interrupted"
+        else:
+            return
+        run.save(update_fields=["checkpoint", "iteration", "usage",
+                                "state", "error", "updated_at"])
+
+    def event_stream():
+        cancel = CancelToken()
+        # 工具确认协调器：run_agent 遇到需确认的工具时阻塞在这里等用户决策，
+        # 前端凭 approval_required 事件里的 token 调 /chat/approve 唤醒它。
+        # 按登记表找到这个流（见模块级 _approval_coordinators 注释）。
+        # 断点恢复的运行也走同一机制：挂起的审批重新弹出决策框。
+        coordinator = ApprovalCoordinator()
+        with _approval_lock:
+            _approval_coordinators[session_id] = coordinator
+        events = queue.SimpleQueue()
+        done = object()  # 哨兵：工作线程结束
+
+        def worker():
+            # MCP 连接在工作线程里建、在这里关：它的后台 asyncio 线程由
+            # MCPClient 自己管，但从哪个线程建就从哪个线程收尾最稳妥。
+            hub = MCPHub(timeout=15.0)
+            try:
+                if prelude is not None:
+                    events.put(prelude)
+                for event in run_agent(history_messages, llm_config, mcp_hub=hub,
+                                       cancel=cancel, approvals=coordinator,
+                                       skill_mode_resolver=skill_mode_resolver,
+                                       resume=resume):
+                    events.put(event)
+            except Exception:
+                # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等
+                logger.exception("run_agent 执行失败")
+                events.put({"type": "error", "message": "执行出错，请查看服务端日志"})
+            finally:
+                hub.close()
+                events.put(done)
+
+        thread = threading.Thread(target=worker, daemon=True, name=f"chat-{session_id[:8]}")
+        thread.start()
+        try:
+            while True:
+                try:
+                    item = events.get(timeout=HEARTBEAT_SECONDS)
+                except queue.Empty:
+                    if disconnect.client_disconnected(request.environ):
+                        return
+                    # SSE 注释行：浏览器忽略它；写失败（其他 WSGI 服务器）也会断开
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is done:
+                    return
+                persist(item)
+                track(item)
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            # 客户端断开或关页面：生成器被关闭。置取消标记，并打断正在接收的流
+            # （模型沉默时 run_agent 卡在 socket read 上，只置标记得等它自己醒来），
+            # 再等工作线程收尾——否则它还会继续跑（花钱）
+            cancel.interrupt()
+            # 确认等待者也要醒：流都没了，决策无处可去。
+            # discard 唤醒后 run_agent 按"未批准"走完收尾（占位结果保持历史自洽）
+            coordinator.discard()
+            with _approval_lock:
+                _approval_coordinators.pop(session_id, None)
+            # 等工作线程收尾（它负责关 MCP 连接）。上限 30 秒：正在跑的工具不强杀，
+            # 不能让一个卡住的工具把请求线程永远占住
+            thread.join(timeout=30.0)
+            # 取消后 run_agent 还会补几条事件（没执行的工具的占位结果、半截回答）。
+            # 它们是让历史保持自洽的关键：assistant 的 tool_calls 必须每个都有
+            # 对应的 tool 结果，否则下一轮请求会被接口拒绝。流已经断了，
+            # 所以只落库、不再推送。
+            while True:
+                try:
+                    item = events.get_nowait()
+                except queue.Empty:
+                    break
+                if item is done:
+                    break
+                persist(item)
+                track(item)
+            # 兜底：流结束了运行还在 running（终态没送到，比如工作线程被杀），
+            # 标记 interrupted 让它可以手动恢复；终态已落的不受影响
+            if run.state == "running":
+                run.state = "interrupted"
+                run.save(update_fields=["state", "updated_at"])
+    return StreamingHttpResponse(event_stream(), content_type="text/event-stream")
+
+
 # 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；
 # 生产环境应删除该装饰器，并在前端通过 {% csrf_token %} + X-CSRFToken 头校验。
 @csrf_exempt
@@ -343,25 +506,6 @@ def chat_stream(request):
     original = {"role": "user", "content": user_text}
     ChatMessage.objects.create(session_id=session_id, role="user", payload=original)
 
-    def persist(event: dict) -> None:
-        """落库。只在请求线程里调用：sqlite 的写锁跨线程容易撞成 table is locked。"""
-        # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端忽略它）
-        if event["type"] == "message":
-            ChatMessage.objects.create(
-                session_id=session_id,
-                role=event["message"]["role"],
-                payload=event["message"],
-            )
-        # 最终回答只以 "done" 事件出现，之前没落库，导致刷新后答案消失、
-        # 下一轮对话也看不到上一句回答。这里补存一条 assistant 消息。
-        elif event["type"] == "done" and event.get("content"):
-            payload = {"role": "assistant", "content": event["content"]}
-            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
-        # 被取消时已流出一半的回答也存下来，刷新后不至于整句消失
-        elif event["type"] == "cancelled" and event.get("content"):
-            payload = {"role": "assistant", "content": event["content"]}
-            ChatMessage.objects.create(session_id=session_id, role="assistant", payload=payload)
-
     # 压缩发生了就通知前端（右栏记一条），前端不认识也不会影响对话。
     # 在请求线程里算好：sqlite 的读写在测试环境下只允许请求线程做，线程里再查会撞锁。
     compaction_event = None
@@ -369,98 +513,95 @@ def chat_stream(request):
     if info:
         compaction_event = {'type': 'compaction', **info}
 
-    # 显式调用命中已停用技能：不走 agent 循环，直接回一条 done（persist 会把
-    # 它作为 assistant 消息落库），省一次 LLM 调用。
+    # 显式调用命中已停用技能：不走 agent 循环，直接回一条 done（同样落库，
+    # 历史里用户原文 + assistant 提示都在），省一次 LLM 调用。
     if disabled_notice:
         def disabled_stream():
+            ChatMessage.objects.create(
+                session_id=session_id, role="assistant",
+                payload={"role": "assistant", "content": disabled_notice})
             event = {"type": "done", "content": disabled_notice}
-            persist(event)
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         return StreamingHttpResponse(disabled_stream(), content_type="text/event-stream")
 
-    def event_stream():
-        # run_agent 放到工作线程里跑，请求线程只负责"转发事件 + 探测断开"。
-        #
-        # 为什么要分线程：wsgiref 在客户端断开时只是吞掉 BrokenPipe 然后返回，
-        # 既不关闭响应生成器也不抛进生成器里。以前直接在请求线程里迭代 run_agent，
-        # 只有 yield 出下一段、写 socket 失败时才可能发现断开——模型沉默半分钟、
-        # 或工具跑得久的时候，用户点了【停止】，后端其实一无所知，照跑不误。
-        #
-        # 现在请求线程最多等 1 秒就做一次断开探测：先读一下请求 socket
-        # （客户端断开时立刻返回 EOF，见 chat/disconnect.py），再写一条 SSE
-        # 注释（心跳）。发现断开就置取消标记并打断正在接收的流，
-        # run_agent 随即退出（见 agent.run_agent）。
-        cancel = CancelToken()
-        # 工具确认协调器：run_agent 遇到需确认的工具时阻塞在这里等用户决策，
-        # 前端凭 approval_required 事件里的 token 调 /chat/approve 唤醒它。
-        # 按登记表找到这个流（见模块级 _approval_coordinators 注释）。
-        coordinator = ApprovalCoordinator()
-        with _approval_lock:
-            _approval_coordinators[session_id] = coordinator
-        events = queue.SimpleQueue()
-        done = object()  # 哨兵：工作线程结束
+    return _stream_agent_run(request, session_id=session_id, llm_config=llm_config,
+                             history_messages=history_messages,
+                             prelude=compaction_event,
+                             skill_mode_resolver=SkillMode.mode_for)
 
-        def worker():
-            # MCP 连接在工作线程里建、在这里关：它的后台 asyncio 线程由
-            # MCPClient 自己管，但从哪个线程建就从哪个线程收尾最稳妥。
-            hub = MCPHub(timeout=15.0)
-            try:
-                if compaction_event is not None:
-                    events.put(compaction_event)
-                for event in run_agent(history_messages, llm_config, mcp_hub=hub,
-                                       cancel=cancel, approvals=coordinator,
-                                       skill_mode_resolver=SkillMode.mode_for):
-                    events.put(event)
-            except Exception:
-                # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等
-                logger.exception("run_agent 执行失败")
-                events.put({"type": "error", "message": "执行出错，请查看服务端日志"})
-            finally:
-                hub.close()
-                events.put(done)
 
-        thread = threading.Thread(target=worker, daemon=True, name=f"chat-{session_id[:8]}")
-        thread.start()
-        try:
-            while True:
-                try:
-                    item = events.get(timeout=HEARTBEAT_SECONDS)
-                except queue.Empty:
-                    if disconnect.client_disconnected(request.environ):
-                        return
-                    # SSE 注释行：浏览器忽略它；写失败（其他 WSGI 服务器）也会断开
-                    yield ": keep-alive\n\n"
-                    continue
-                if item is done:
-                    return
-                persist(item)
-                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
-        finally:
-            # 客户端断开或关页面：生成器被关闭。置取消标记，并打断正在接收的流
-            # （模型沉默时 run_agent 卡在 socket read 上，只置标记得等它自己醒来），
-            # 再等工作线程收尾——否则它还会继续跑（花钱）
-            cancel.interrupt()
-            # 确认等待者也要醒：流都没了，决策无处可去。
-            # discard 唤醒后 run_agent 按"未批准"走完收尾（占位结果保持历史自洽）
-            coordinator.discard()
-            with _approval_lock:
-                _approval_coordinators.pop(session_id, None)
-            # 等工作线程收尾（它负责关 MCP 连接）。上限 30 秒：正在跑的工具不强杀，
-            # 不能让一个卡住的工具把请求线程永远占住
-            thread.join(timeout=30.0)
-            # 取消后 run_agent 还会补几条事件（没执行的工具的占位结果、半截回答）。
-            # 它们是让历史保持自洽的关键：assistant 的 tool_calls 必须每个都有
-            # 对应的 tool 结果，否则下一轮请求会被接口拒绝。流已经断了，
-            # 所以只落库、不再推送。
-            while True:
-                try:
-                    item = events.get_nowait()
-                except queue.Empty:
-                    break
-                if item is done:
-                    break
-                persist(item)
-    return StreamingHttpResponse(event_stream(), content_type="text/event-stream")
+@csrf_exempt
+def pending_run(request):
+    """GET /chat/runs/pending?session_id=...：会话最近一条可恢复的运行。
+
+    前端据此显示「继续执行」按钮。只有当断点仍是会话里"最新的动静"时
+    才返回——用户已经开了新一轮的话，旧断点继续跑会把旧回答插到新
+    对话中间，语义就乱了（见 AgentRun.resumable_for 的注释）。
+    """
+    if request.method != "GET":
+        return JsonResponse({"error": "仅支持 GET"}, status=405)
+    session_id = str(request.GET.get("session_id", ""))[:64].strip()
+    if not session_id:
+        return JsonResponse({"error": "session_id 不能为空"}, status=400)
+    run = AgentRun.resumable_for(session_id)
+    if run is None:
+        return JsonResponse({"run": None})
+    return JsonResponse({"run": {
+        "run_id": run.run_id,
+        "state": run.state,
+        "iteration": run.iteration,
+        "updated_at": run.updated_at.isoformat() if run.updated_at else None,
+    }})
+
+
+# 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；
+# 生产环境应删除该装饰器，并在前端通过 {% csrf_token %} + X-CSRFToken 头校验。
+@csrf_exempt
+def resume_run(request):
+    """POST /chat/runs/resume {"run_id"}：从断点恢复一次被中断的运行。
+
+    手动触发（页面上的「继续执行」按钮）而不是重启后自动拉起：续跑要花
+    token，什么时候花由人决定。可恢复的状态：interrupted（中断，含取消
+    与进程重启）、awaiting_input（暂停等确认）。
+
+    恢复不追加新消息：历史从 ChatMessage 重建，引擎按落库的检查点接着跑
+    ——没结果的工具补跑，已完成的不重复执行。返回 SSE 流，事件格式与
+    /chat/stream 完全一致，前端按普通一轮渲染即可。
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+    run_id = str(data.get("run_id", ""))[:64].strip()
+    if not run_id:
+        return JsonResponse({"error": "run_id 不能为空"}, status=400)
+    run = AgentRun.objects.filter(run_id=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "运行不存在"}, status=404)
+    if run.kind != "chat":
+        return JsonResponse({"error": "A2A 任务请带 taskId 发消息恢复，不走这个端点"}, status=400)
+    if run.state not in AgentRun.RESUMABLE_STATES:
+        return JsonResponse({"error": f"运行状态为 {run.state}，不可恢复"}, status=409)
+    latest = AgentRun.resumable_for(run.session_id)
+    if latest is None or latest.run_id != run.run_id:
+        return JsonResponse({"error": "该断点已不是会话里最新的动静，不能恢复"}, status=409)
+
+    db_config = LLMConfig.singleton()
+    llm_config = {
+        "base_url": db_config.base_url,
+        "api_key": decrypt_secret(db_config.api_key_encrypted),
+        "model": db_config.model,
+    }
+    # 历史照 chat_stream 的口径重建（摘要 + 覆盖点之后），但不再追加新
+    # 用户消息、也不再触发压缩——压缩是发起那一轮之前做的事，恢复只用结果。
+    history_messages = load_for_model(run.session_id)
+    resume_point = ResumePoint.from_dict(run.checkpoint)
+    # 检查点损坏/缺失时 from_dict 返回 None：按全新运行处理（整轮重跑）
+    return _stream_agent_run(request, session_id=run.session_id, llm_config=llm_config,
+                             history_messages=history_messages,
+                             run_row=run, resume=resume_point)
 
 
 # 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；

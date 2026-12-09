@@ -32,10 +32,8 @@ from .models import ChatMessage, ChatSession, LLMConfig
 
 logger = logging.getLogger(__name__)
 
-# 进程内共享：所有请求复用同一份任务表
+# 进程内共享：所有请求复用同一份任务表（写穿与水合回调见下面两个函数）
 from agent_engine.a2a_server import TaskRunner, TaskStore  # noqa: E402
-
-STORE = TaskStore()
 
 
 def _llm_config() -> dict:
@@ -76,6 +74,85 @@ def _persist_factory(session_id: str):
             from django.db import connection
             connection.close()
     return persist
+
+
+def _persist_task_run(snapshot: dict):
+    """TaskStore 的写穿回调：任务快照落 AgentRun（断点续跑的持久化层）。
+
+    可能跑在请求线程，也可能跑在 A2A 执行线程——sqlite 写锁跨线程会撞，
+    套路与 _persist_factory 相同：locked 重试 + 用完关连接。
+    """
+    from django.db import connection, OperationalError
+
+    from .models import AgentRun
+
+    checkpoint = snapshot.get("checkpoint") or {}
+    try:
+        for attempt in range(3):
+            try:
+                AgentRun.objects.update_or_create(
+                    run_id=snapshot["task_id"],
+                    defaults={
+                        "kind": "a2a",
+                        "session_id": (snapshot.get("context_id") or "")[:64],
+                        "state": snapshot.get("state") or "running",
+                        "error": snapshot.get("error") or "",
+                        "iteration": int(checkpoint.get("iteration") or 0),
+                        "usage": checkpoint.get("usage") or {},
+                        "artifacts": snapshot.get("artifacts") or [],
+                        "checkpoint": checkpoint,
+                        "history": snapshot.get("history") or [],
+                        "status_message": snapshot.get("status_message"),
+                    })
+                return
+            except OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == 2:
+                    raise
+                time.sleep(0.15 * (attempt + 1))
+    finally:
+        connection.close()
+
+
+def _load_task_runs() -> list[dict]:
+    """TaskStore 的水合回调：把库里的 A2A 任务快照读回来。
+
+    重启后 GetTask / ListTasks 仍能查到旧任务；被打断的状态由启动清扫
+    （chat/apps.py）改成 interrupted，这里只读不写。
+    """
+    from django.db import connection
+
+    from .models import AgentRun
+
+    try:
+        rows = list(AgentRun.objects.filter(kind="a2a").order_by("-updated_at")[:200])
+    except Exception:
+        logger.exception("读取 A2A 任务快照失败")
+        return []
+    finally:
+        connection.close()
+
+    snapshots = []
+    for row in rows:
+        snapshots.append({
+            "task_id": row.run_id,
+            "context_id": row.session_id,
+            "state": row.state,
+            "status_message": row.status_message,
+            "artifacts": row.artifacts or [],
+            "history": row.history or [],
+            "error": row.error or "",
+            "checkpoint": row.checkpoint or {},
+            "created_at": row.created_at.timestamp() if row.created_at else None,
+            "updated_at": row.updated_at.timestamp() if row.updated_at else None,
+            "status_timestamp": (row.updated_at.strftime("%Y-%m-%dT%H:%M:%S.")
+                                 + f"{row.updated_at.microsecond // 1000:03d}Z"
+                                 ) if row.updated_at else None,
+        })
+    return snapshots
+
+
+# 进程内共享的任务表单例：所有请求复用，重启前落库的任务可水合回来
+STORE = TaskStore(persist=_persist_task_run, load_all=_load_task_runs)
 
 
 _RUNNERS: dict[str, TaskRunner] = {}
@@ -299,8 +376,25 @@ def _optional_int(params: dict, key: str, request_id, *, minimum: int = 0):
     return raw, None
 
 
+def _extract_approval_decision(message: dict) -> bool | None:
+    """从消息 parts 里提取审批决策：data part {"approved": bool}；没有则 None。"""
+    for part in message.get("parts") or []:
+        if isinstance(part, dict) and isinstance(part.get("data"), dict):
+            approved = part["data"].get("approved")
+            if isinstance(approved, bool):
+                return approved
+    return None
+
+
 def _prepare_task(request_id, params: dict):
-    """解析 message、确定 session（= contextId），必要时建档。"""
+    """解析 message、确定 session（= contextId），必要时建档。
+
+    返回 (task, payload, error)。payload 两种形状：
+    - 新任务：{"mode": "new", "user_text", "history"}
+    - 续写：  {"mode": "resume", "resume_point", "extra_user_message"}
+      resume_point 是落库的检查点（决策已写进 awaiting）；
+      extra_user_message 是文本续写时要追加的新指令（决策续写为 None）。
+    """
     message = params.get("message")
     if not isinstance(message, dict):
         return None, None, proto.rpc_error(
@@ -310,7 +404,8 @@ def _prepare_task(request_id, params: dict):
                                  "description": "必须是一个 Message 对象"}])])
 
     user_text = proto.extract_text(message)
-    if not user_text:
+    decision = _extract_approval_decision(message)
+    if not user_text and decision is None:
         return None, None, proto.rpc_error(
             request_id, proto.ERROR_INVALID_PARAMS,
             "message.parts 里没有可处理的文本内容",
@@ -320,12 +415,12 @@ def _prepare_task(request_id, params: dict):
             }])],
         )
 
-    # v1.0 §3.4.3 多轮：带 taskId 表示"继续这个任务"。本服务**不支持**在同一个
-    # 任务内续写——一个 Task 对应一次 run_agent，没有 interrupted 状态可供中断后续写。
-    # 所以任何 taskId 都必须明确拒绝，且绝不能悄悄换成新任务：
-    # 客户端会以为接上了上一轮，实际拿到的是一个空历史的新任务。
-    #
-    # 需要多轮时请复用 contextId：同一 contextId 会带上历史，开一个**新** Task。
+    # v1.0 §3.4.3 多轮：带 taskId 表示"继续这个任务"。支持两种续写：
+    # - 任务暂停等确认（INPUT_REQUIRED）：data part {"approved": bool} 做
+    #   决策，或发文本（= 拒绝挂起的调用 + 追加新指令）；
+    # - 服务重启被打断的任务：发文本从断点继续（已完成的工具不重跑）。
+    # 其余状态仍然拒绝，且绝不能悄悄换成新任务：客户端会以为接上了
+    # 上一轮，实际拿到的是一个空历史的新任务。多轮对话请复用 contextId。
     existing = None
     task_id = message.get("taskId")
     if task_id:
@@ -352,13 +447,53 @@ def _prepare_task(request_id, params: dict):
                 [proto.error_info("UNSUPPORTED_OPERATION",
                                   metadata={"taskId": task_id, "state": existing.state,
                                             "hint": "改用 contextId 续聊，不要带 taskId"})])
+        if existing.state not in proto.INTERRUPTED_STATES:
+            return None, None, proto.rpc_error(
+                request_id, proto.ERROR_UNSUPPORTED_OPERATION,
+                "任务正在执行中，不能追加消息；等它进入 INPUT_REQUIRED（等确认）"
+                "后再操作，或用它的 contextId 开启新一轮",
+                [proto.error_info("UNSUPPORTED_OPERATION",
+                                  metadata={"taskId": task_id, "state": existing.state,
+                                            "hint": "可先 CancelTask，再用 contextId 开新任务"})])
+
+        # ---------- 可续写（INPUT_REQUIRED：暂停等确认 / 重启中断） ----------
+        checkpoint = dict(existing.checkpoint or {})
+        if decision is not None:
+            awaiting = checkpoint.get("awaiting")
+            if not awaiting:
+                return None, None, proto.rpc_error(
+                    request_id, proto.ERROR_INVALID_PARAMS,
+                    "该任务没有挂起的工具调用，不需要决策；直接发文本消息续跑",
+                    [proto.bad_request([{
+                        "field": "message.parts",
+                        "description": 'data part {"approved": ...} 只在任务暂停等确认时有效',
+                    }])])
+            # 决策写进恢复点，不追加用户消息。同步把任务标回 WORKING：
+            # 并发的第二个续写请求会看到非 INPUT_REQUIRED 状态而被拒绝
+            awaiting["decision"] = decision
+            existing.set_state(proto.WORKING)
+            STORE.save(existing)
+            return existing, {"mode": "resume", "resume_point": checkpoint,
+                              "extra_user_message": None}, None
+
+        # 文本续写：挂起的工具调用按拒绝处理（恢复点里标记），文本作为
+        # 新指令追加——由引擎等工具批次补完之后插进正确位置
+        if checkpoint.get("awaiting"):
+            checkpoint["awaiting"]["decision"] = False
+        existing.set_state(proto.WORKING)
+        STORE.save(existing)
+        return existing, {"mode": "resume", "resume_point": checkpoint,
+                          "extra_user_message": {"role": "user", "content": user_text}}, None
+
+    if not user_text:
+        # 只有决策却没带 taskId：决策必须指明是哪个任务的挂起调用
         return None, None, proto.rpc_error(
-            request_id, proto.ERROR_UNSUPPORTED_OPERATION,
-            "本服务不支持在同一个任务内续写；请去掉 message.taskId，"
-            "用相同 contextId 开启新一轮",
-            [proto.error_info("UNSUPPORTED_OPERATION",
-                              metadata={"taskId": task_id, "state": existing.state,
-                                        "hint": "改用 contextId 续聊，不要带 taskId"})])
+            request_id, proto.ERROR_INVALID_PARAMS,
+            "审批决策必须带 message.taskId（指出是哪个任务的挂起调用）",
+            [proto.bad_request([{
+                "field": "message.taskId",
+                "description": 'data part {"approved": ...} 需要与 taskId 同发',
+            }])])
 
     # v1.0：contextId 在 message 上，不再有 params.contextId
     context_id = message.get("contextId") or params.get("contextId") or proto.new_id("ctx")
@@ -384,7 +519,7 @@ def _prepare_task(request_id, params: dict):
         "parts": message.get("parts") or [proto.text_part(user_text)],
         "contextId": session.session_id,
     })
-    return task, (user_text, history), None
+    return task, {"mode": "new", "user_text": user_text, "history": history}, None
 
 
 def _handle_send(request_id, params: dict, streaming: bool):
@@ -392,7 +527,6 @@ def _handle_send(request_id, params: dict, streaming: bool):
     if error:
         return JsonResponse(error)
 
-    user_text, history = prepared
     runner = _runner_for(task.context_id)
     # runner 按会话缓存，但 LLM 配置可能在【设置】里改过：每次发送都刷新，
     # 否则改完配置还要重启服务才生效（网页聊天那边是每次现读的）。
@@ -410,8 +544,18 @@ def _handle_send(request_id, params: dict, streaming: bool):
         return JsonResponse(error)
     return_immediately = bool(configuration.get("returnImmediately"))
 
+    # 统一在这里起线程（新建 / 续写），流式的 generator 只负责观测推送。
+    # 续写的历史从会话消息重建：对话本体一直逐条落库在 ChatMessage，
+    # 已完成的消息不需要也不应该重跑。
+    if prepared["mode"] == "resume":
+        history = load_for_model(task.context_id)
+        runner.start_resume(task, prepared["resume_point"], history,
+                            extra_user_message=prepared["extra_user_message"],
+                            mcp_specs=specs)
+    else:
+        runner.start(task, prepared["user_text"], prepared["history"], mcp_specs=specs)
+
     if not streaming:
-        runner.start(task, user_text, history, mcp_specs=specs)
         if return_immediately:
             return JsonResponse(proto.rpc_result(request_id, {
                 "task": task.to_dict(history_length)}))
@@ -422,8 +566,6 @@ def _handle_send(request_id, params: dict, streaming: bool):
 
     # 流式：SSE，每条 data 是一个完整 JSON-RPC 响应，result 是 StreamResponse
     def stream():
-        runner.start(task, user_text, history, mcp_specs=specs)
-
         def envelope(payload: dict) -> str:
             return "data: " + json.dumps(
                 proto.rpc_result(request_id, payload), ensure_ascii=False) + "\n\n"
@@ -440,6 +582,7 @@ def _handle_send(request_id, params: dict, streaming: bool):
         while time.time() - started < 300:
             if task.cancel_requested and not task.terminal:
                 task.set_state(proto.CANCELED)
+                STORE.save(task)
 
             # 顺序：过程消息 -> artifact -> 状态。
             #
@@ -470,6 +613,7 @@ def _handle_send(request_id, params: dict, streaming: bool):
         if not task.terminal:
             task.set_state(proto.FAILED, proto.agent_message(
                 "任务超时未完成", task_id=task.task_id, context_id=task.context_id))
+            STORE.save(task)
             yield envelope(proto.stream_status(task))
 
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
@@ -557,6 +701,8 @@ def _handle_task_cancel(request_id, params: dict):
     task.cancel_requested = True
     task.set_state(proto.CANCELED, proto.agent_message(
         "任务已按请求取消。", task_id=task.task_id, context_id=task.context_id))
+    # 执行线程可能已经退出（如暂停等确认的任务），写穿保证取消状态落库
+    STORE.save(task)
     return JsonResponse(proto.rpc_result(request_id, task.to_dict()))
 
 

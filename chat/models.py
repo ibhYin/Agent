@@ -117,6 +117,73 @@ class SkillMode(models.Model):
         cls.objects.update_or_create(slug=slug, defaults={"mode": mode})
 
 
+class AgentRun(models.Model):
+    """一次 agent 运行（聊天轮次或 A2A 任务）的持久化记录——断点续跑的锚点。
+
+    为什么单独一张表：ChatMessage 只记"对话说了什么"，不记"这次运行跑到哪了"。
+    断点续跑需要三样东西，都放这里的 checkpoint JSONField 里：
+    - 迭代游标（iteration）：MAX_ITERATIONS 预算跨中断连续，恢复后不会多出一轮新预算
+    - 累计 token（usage）：恢复后继续累加，成本统计不重不漏
+    - 审批等待（awaiting）：暂停在等决策时的挂起工具调用
+
+    已完成的消息不需要进 checkpoint——它们走 message 事件实时落库在
+    ChatMessage 里，恢复时用 load_for_model 重建即可。唯一的例外是
+    "未完成工具批次"：最后一条 assistant 消息的 tool_calls 里哪些还没结果，
+    从落库消息里就能推导出来，引擎恢复时只补跑缺的那几个。
+
+    state 里可恢复的是 interrupted（进程重启/连接中断）和 awaiting_input
+    （A2A 任务暂停等审批决策）；completed/failed/canceled 是终态。
+    A2A 协议面上 interrupted/awaiting_input 都映射为 TASK_STATE_INPUT_REQUIRED
+    ——对客户端来说语义一致：带 taskId 发消息即可继续。
+    """
+
+    KIND_CHOICES = [("chat", "网页聊天"), ("a2a", "A2A 任务")]
+    STATE_CHOICES = [
+        ("running", "执行中"),
+        ("completed", "已完成"),
+        ("failed", "失败"),
+        ("canceled", "已取消"),
+        ("interrupted", "已中断"),
+        ("awaiting_input", "等待输入"),
+    ]
+    RESUMABLE_STATES = ["interrupted", "awaiting_input"]
+
+    run_id = models.CharField(max_length=64, unique=True)   # A2A 场景 = task_id
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
+    session_id = models.CharField(max_length=64, db_index=True)
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="running")
+    error = models.TextField(blank=True, default="")
+    iteration = models.IntegerField(default=0)
+    usage = models.JSONField(default=dict, blank=True)
+    artifacts = models.JSONField(default=list, blank=True)  # A2A 任务产物
+    checkpoint = models.JSONField(default=dict, blank=True)
+    # A2A 专有：协议面的过程转录与最后一条状态说明（GetTask 水合用）。
+    # 对话本体仍在 ChatMessage（两种 kind 共用），这里只是任务自己的视图。
+    history = models.JSONField(default=list, blank=True)
+    status_message = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+    @classmethod
+    def resumable_for(cls, session_id: str):
+        """某会话最近一条可恢复的运行；后面又聊过新内容就不算数。
+
+        断点续跑的意义是"把这轮话说完"：如果会话里已经出现了更新的消息
+        （用户开了新一轮），旧断点继续跑会把旧回答插到新对话中间，语义
+        就乱了——所以只认"还是最新动静"的断点。
+        """
+        run = cls.objects.filter(
+            session_id=session_id, state__in=cls.RESUMABLE_STATES).first()
+        if run is None:
+            return None
+        newer = ChatMessage.objects.filter(
+            session_id=session_id, created_at__gt=run.updated_at).exists()
+        return None if newer else run
+
+
 class ChatCompaction(models.Model):
     """一次「把最老的一段压成摘要」的记录。
 

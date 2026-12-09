@@ -132,6 +132,10 @@ class A2ATask:
     # 早先在 to_dict 里现取 now()，导致同一个任务每次 GetTask 的 timestamp
     # 都在往前走，客户端无法用它判断是否真有更新（规范也用它排序 ListTasks）。
     status_timestamp: str = field(default_factory=now_iso)
+    # 引擎检查点（checkpoint.make_checkpoint 的形状）：断点续跑的游标。
+    # TaskRunner 在每个 checkpoint/paused 事件时更新，TaskStore.save 落库；
+    # 恢复时宿主从这里还原 ResumePoint。内存态与持久化态共用这一个字段。
+    checkpoint: dict = field(default_factory=dict)
 
     def set_state(self, state: str, message: dict | None = None) -> None:
         self.state = state
@@ -165,6 +169,29 @@ class A2ATask:
         if history_length == 0:
             data.pop("history")
         return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "A2ATask":
+        """从持久化快照重建任务（TaskStore.snapshot 的形状，跨重启水合用）。
+
+        注意这不是 to_dict 的逆运算：to_dict 产的是 A2A 协议线格式
+        （id/contextId/status/...），这里是内部持久化形状（task_id/state/
+        created_at 的 epoch 浮点/...）。cancel_event 不落库——线程对象
+        无法跨进程，恢复时给一个全新的（未取消）。
+        """
+        return cls(
+            task_id=data.get("task_id") or "",
+            context_id=data.get("context_id") or "",
+            state=data.get("state") or SUBMITTED,
+            status_message=data.get("status_message"),
+            artifacts=list(data.get("artifacts") or []),
+            history=list(data.get("history") or []),
+            created_at=float(data.get("created_at") or time.time()),
+            updated_at=float(data.get("updated_at") or time.time()),
+            error=data.get("error") or "",
+            status_timestamp=data.get("status_timestamp") or now_iso(),
+            checkpoint=dict(data.get("checkpoint") or {}),
+        )
 
 
 # ---------------------------------------------------------------------------
