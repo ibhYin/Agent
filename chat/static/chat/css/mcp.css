@@ -201,6 +201,28 @@ body.mcp-body {
 .mc-msg.err { color: var(--red); }
 .mc-msg.ok { color: var(--green); }
 
+/* 工具清单指纹状态（rug pull 防护）：占一整行，alert 态可带确认按钮 */
+.mc-digest {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+}
+.mc-digest.warn {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+  background: var(--amber-soft);
+}
+.mc-digest.ok {
+  color: var(--text-3);
+  border-color: var(--line);
+}
+
 .mc-foot {
   display: flex;
   align-items: center;

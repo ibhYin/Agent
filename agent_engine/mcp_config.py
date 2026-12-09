@@ -27,7 +27,8 @@ def load_file_specs(path: Path | None = None) -> list[MCPServerSpec]:
 
         {"mcpServers": {
             "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]},
-            "remote": {"url": "http://127.0.0.1:8022/sse"}
+            "remote": {"url": "http://127.0.0.1:8022/sse",
+                       "headers": {"Authorization": "Bearer ..."}}
         }}
 
     文件不存在或格式不对都只记一条日志，绝不抛——缺一个配置文件不该让页面打不开。
@@ -75,6 +76,7 @@ def load_db_specs() -> list[MCPServerSpec]:
             "env": row.env,
             "cwd": row.cwd,
             "url": row.url,
+            "headers": row.headers,
             "enabled": row.enabled,
         })
         if spec.enabled and not spec.validate():

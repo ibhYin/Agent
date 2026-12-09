@@ -47,6 +47,20 @@ const mcpPage = (() => {
     return statusByName[server.name] || null;
   }
 
+  // 本页不加载 ui.js（聊天页专用模块），相对时间自己算
+  function relativeTime(iso) {
+    if (!iso) return "";
+    const t = new Date(iso).getTime();
+    if (Number.isNaN(t)) return "";
+    const diff = (Date.now() - t) / 1000;
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 172800) return "昨天";
+    const d = new Date(t);
+    return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  }
+
   // ---------- 数据 ----------
 
   async function loadAll() {
@@ -168,6 +182,24 @@ const mcpPage = (() => {
     if (!enabled) {
       tools.appendChild(el("span", "mc-msg", "已停用，不参与对话"));
     } else if (status?.ok) {
+      // 指纹状态条：rug pull 防护。confirmed=和上次确认的一样；
+      // changed=清单变了（工具描述是喂给模型的指令，变更必须人工过目）；
+      // new=还没确认过。
+      const state = status.digest_state || "new";
+      if (state !== "confirmed" && status.tools.length) {
+        const warn = el("div", "mc-digest warn",
+          state === "changed" ? "⚠ 工具清单已变更，请确认后再用" : "⚠ 工具清单尚未确认");
+        const confirmBtn = el("button", "btn sm", "确认当前工具");
+        confirmBtn.type = "button";
+        confirmBtn.dataset.act = "confirm-tools";
+        confirmBtn.dataset.name = server.name;
+        confirmBtn.dataset.digest = status.tool_digest || "";
+        warn.appendChild(confirmBtn);
+        tools.appendChild(warn);
+      } else if (state === "confirmed" && status.tools.length && status.tool_confirmed_at) {
+        tools.appendChild(el("div", "mc-digest ok",
+          `✓ 工具清单已确认（${relativeTime(status.tool_confirmed_at)}）`));
+      }
       if (!status.tools.length) {
         tools.appendChild(el("span", "mc-msg", "已连接，但该服务没有提供工具"));
       } else {
@@ -287,6 +319,9 @@ const mcpPage = (() => {
         tools: result.tools || [],
         error: result.ok ? "" : result.error,
         elapsed_ms: statusByName[name]?.elapsed_ms || 0,
+        tool_digest: result.tool_digest,
+        digest_state: result.digest_state,
+        tool_confirmed_at: result.tool_confirmed_at,
       };
       renderServers();
       updateStats();
@@ -294,6 +329,20 @@ const mcpPage = (() => {
         result.ok ? "ok" : "err");
     } catch (e) {
       toast("测试失败：" + e.message, "err");
+    }
+  }
+
+  async function confirmTools(name) {
+    const status = statusByName[name];
+    if (!status?.ok || !status.tool_digest) return;
+    try {
+      await api.mcpConfirmTools(name, status.tool_digest);
+      status.digest_state = "confirmed";
+      status.tool_confirmed_at = new Date().toISOString();
+      renderServers();
+      toast(`已确认 ${name} 的工具清单`, "ok");
+    } catch (e) {
+      toast("确认失败：" + e.message, "err");
     }
   }
 
@@ -348,12 +397,20 @@ const mcpPage = (() => {
     document.getElementById("f-cwd").value = server?.cwd || "";
     document.getElementById("f-url").value = server?.url || "";
     document.getElementById("f-env").value = "";
+    document.getElementById("f-headers").value = "";
 
     const hint = document.getElementById("env-hint");
     if (server && server.env_keys?.length) {
       hint.textContent = `已保存 ${server.env_keys.length} 个环境变量（${server.env_keys.join("、")}）；留空表示保留，不会回显原值。`;
     } else {
       hint.textContent = "可留空；需要时一行一个 KEY=VALUE。";
+    }
+
+    const headersHint = document.getElementById("headers-hint");
+    if (server && server.header_keys?.length) {
+      headersHint.textContent = `已保存 ${server.header_keys.length} 个头（${server.header_keys.join("、")}）；留空表示保留，不会回显原值。`;
+    } else {
+      headersHint.textContent = "可留空；需要时一行一个 KEY=VALUE。";
     }
 
     document.getElementById("form-status").textContent = "";
@@ -372,16 +429,22 @@ const mcpPage = (() => {
     scrim().classList.add("hidden");
   }
 
-  function readEnv() {
-    const lines = document.getElementById("f-env").value
+  // 通用 KEY=VALUE 多行解析：env 与 headers 共用
+  function readKV(textareaId) {
+    const lines = document.getElementById(textareaId).value
       .split("\n").map((s) => s.trim()).filter(Boolean);
-    const env = {};
+    const kv = {};
     for (const line of lines) {
       const idx = line.indexOf("=");
-      if (idx <= 0) return { error: `环境变量格式应为 KEY=VALUE：${line}` };
-      env[line.slice(0, idx)] = line.slice(idx + 1);
+      if (idx <= 0) return { error: `格式应为 KEY=VALUE：${line}` };
+      kv[line.slice(0, idx)] = line.slice(idx + 1);
     }
-    return { env };
+    return { kv };
+  }
+
+  function readEnv() {
+    const r = readKV("f-env");
+    return r.error ? r : { env: r.kv };
   }
 
   async function saveServer() {
@@ -392,8 +455,18 @@ const mcpPage = (() => {
       status.textContent = parsed.error;
       return;
     }
-
     const transport = document.getElementById("f-transport").value;
+    let headers = {};
+    if (transport === "sse") {
+      const r = readKV("f-headers");
+      if (r.error) {
+        status.className = "status-line err";
+        status.textContent = r.error;
+        return;
+      }
+      headers = r.kv;
+    }
+
     const payload = {
       name: document.getElementById("f-name").value.trim(),
       transport,
@@ -404,8 +477,9 @@ const mcpPage = (() => {
       cwd: transport === "stdio" ? document.getElementById("f-cwd").value.trim() : "",
       url: transport === "sse" ? document.getElementById("f-url").value.trim() : "",
     };
-    // 环境变量留空 -> 不传，后端保留原值
+    // 环境变量/HTTP 头留空 -> 不传，后端保留原值
     if (Object.keys(parsed.env).length) payload.env = parsed.env;
+    if (transport === "sse" && Object.keys(headers).length) payload.headers = headers;
 
     try {
       await api.mcpSave(payload);
@@ -439,6 +513,7 @@ const mcpPage = (() => {
       if (btn) {
         const { act, name } = btn.dataset;
         if (act === "test") testServer(name);
+        else if (act === "confirm-tools") confirmTools(name);
         else if (act === "delete") deleteServer(name);
         else if (act === "edit") {
           const server = servers.find((s) => s.name === name);

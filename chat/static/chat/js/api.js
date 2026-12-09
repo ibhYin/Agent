@@ -83,6 +83,13 @@ const api = {
       body: JSON.stringify({ name, enabled }),
     }),
 
+  // 确认一个服务当前的工具清单（rug pull 防护）
+  mcpConfirmTools: (name, digest) =>
+    requestJSON("/chat/mcp/confirm", {
+      method: "POST",
+      body: JSON.stringify({ name, digest }),
+    }),
+
   mcpTestStored: (name) =>
     requestJSON("/chat/mcp/test-stored", {
       method: "POST",

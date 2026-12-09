@@ -24,6 +24,7 @@ from pathlib import Path
 
 from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
@@ -33,6 +34,7 @@ from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
 from agent_engine.tools import build_tools_schema
+from agent_engine.tool_digest import tool_digest
 
 from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
@@ -432,8 +434,9 @@ def _spec_to_dict(spec: MCPServerSpec, source: str) -> dict:
         "url": spec.url,
         "enabled": spec.enabled,
         "source": source,
-        # env 可能含密钥，只说明有几个键，不回传值
+        # env/headers 可能含密钥，只说明有几个键，不回传值
         "env_keys": sorted(spec.env.keys()),
+        "header_keys": sorted(spec.headers.keys()),
     }
 
 
@@ -458,7 +461,7 @@ def mcp_list(request):
         db_specs.append(_spec_to_dict(MCPServerSpec.from_dict({
             "name": row.name, "transport": row.transport, "command": row.command,
             "args": row.args, "env": row.env, "cwd": row.cwd, "url": row.url,
-            "enabled": row.enabled,
+            "headers": row.headers, "enabled": row.enabled,
         }), "database"))
     file_specs = [_spec_to_dict(s, "file") for s in load_file_specs()]
     return JsonResponse({"servers": db_specs + file_specs})
@@ -488,8 +491,9 @@ def mcp_save(request):
         return JsonResponse({"error": cwd_error}, status=400)
 
     existing = MCPServerConfig.objects.filter(name=spec.name).first()
-    # 面板回显不回传 env 值（可能含密钥）；表单留空表示"保持原样"，不是清空
+    # 面板回显不回传 env/headers 值（可能含密钥）；表单留空表示"保持原样"，不是清空
     env = data.get("env") if "env" in data else (existing.env if existing else {})
+    headers = data.get("headers") if "headers" in data else (existing.headers if existing else {})
     # 同理：编辑已停用的服务不应悄悄把它重新启用
     enabled = data.get("enabled", existing.enabled if existing else True)
 
@@ -500,6 +504,7 @@ def mcp_save(request):
             "command": spec.command,
             "args": spec.args,
             "env": env if isinstance(env, dict) else {},
+            "headers": headers if isinstance(headers, dict) else {},
             "cwd": spec.cwd or "",
             "url": spec.url,
             "enabled": bool(enabled),
@@ -584,6 +589,59 @@ def mcp_builtin(request):
 
 
 @csrf_exempt
+def mcp_confirm_tools(request):
+    """用户确认一个服务当前的工具清单（rug pull 防护的确认动作）。
+
+    POST /chat/mcp/confirm  {"name": "...", "digest": "..."}
+    服务端会用数据库里存的配置现场重连一次、重算清单指纹，必须与请求里的
+    digest 一致才接受——确认的是"用户刚看到的那份清单"。如果用户看完
+    检测结果清单又变了（服务端行为就是这样的），这个请求会被拒绝，
+    让他重新看一遍再确认。只对数据库来源生效；mcp.json 的服务没有存储位。
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = _json_body(request)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+
+    name = str(data.get("name", "")).strip()
+    digest = str(data.get("digest", "")).strip()
+    if not name or not digest:
+        return JsonResponse({"error": "缺少 name 或 digest"}, status=400)
+
+    row = MCPServerConfig.objects.filter(name=name).first()
+    if row is None:
+        return JsonResponse({"error": "服务不存在（mcp.json 来源的服务不支持确认）"}, status=404)
+
+    # 现场重连重算：确认动作不能信客户端报上来的清单
+    spec = next((s for s in load_specs() if s.name == name), None)
+    if spec is None:
+        return JsonResponse({"error": "服务不存在或已停用"}, status=404)
+    client = MCPClient(spec, timeout=15.0)
+    try:
+        remote = client.connect()
+        current = tool_digest(remote)
+    except Exception as e:
+        return JsonResponse({"ok": False, "error": f"连接失败，无法确认：{e}"}, status=502)
+    finally:
+        client.close()
+
+    if current != digest:
+        return JsonResponse({
+            "ok": False,
+            "error": "清单与检测时不一致（服务端又变了），请重新检测后再确认",
+        }, status=409)
+
+    row.tool_digest = current
+    row.tool_confirmed_at = timezone.now()
+    row.save(update_fields=["tool_digest", "tool_confirmed_at"])
+    return JsonResponse({"ok": True, "digest_state": "confirmed",
+                         "tool_digest": current,
+                         "tool_confirmed_at": row.tool_confirmed_at.isoformat()})
+
+
+@csrf_exempt
 def mcp_toggle(request):
     """启用 / 停用一个数据库里的服务；mcp.json 的只读，不能从页面停用。"""
     if request.method != "POST":
@@ -622,7 +680,7 @@ def mcp_test_stored(request):
     client = MCPClient(spec, timeout=15.0)
     try:
         remote = client.connect()
-        return JsonResponse({
+        payload = {
             "ok": True,
             "tools": [
                 {
@@ -632,11 +690,28 @@ def mcp_test_stored(request):
                 }
                 for t in remote
             ],
-        })
+        }
+        payload.update(_tool_digest_payload(spec.name, remote))
+        return JsonResponse(payload)
     except Exception as e:
         return JsonResponse({"ok": False, "error": str(e)})
     finally:
         client.close()
+
+
+def _digest_state(row, digest: str) -> str:
+    """比对指纹，返回三态：confirmed（未变）/ changed（变了）/ new（从未确认）。"""
+    if row is None or not row.tool_digest:
+        return "new"
+    return "confirmed" if row.tool_digest == digest else "changed"
+
+
+def _tool_digest_payload(name: str, tools: list[dict]) -> dict:
+    """给 mcp_status / mcp_test_stored 共用的指纹字段。"""
+    digest = tool_digest(tools)
+    row = MCPServerConfig.objects.filter(name=name).first()
+    return {"tool_digest": digest, "digest_state": _digest_state(row, digest),
+            "tool_confirmed_at": row.tool_confirmed_at.isoformat() if (row and row.tool_confirmed_at) else None}
 
 
 def mcp_status(request):
@@ -678,6 +753,8 @@ def mcp_status(request):
                 }
                 for t in tools
             ]
+            # rug pull 检测：与用户上次确认的清单指纹比对
+            item.update(_tool_digest_payload(spec.name, tools))
         except Exception as e:
             item["error"] = str(e)
         finally:

@@ -29,5 +29,6 @@ urlpatterns = [
     path("chat/mcp/test-stored", views.mcp_test_stored, name="mcp_test_stored"),
     path("chat/mcp/status", views.mcp_status, name="mcp_status"),
     path("chat/mcp/toggle", views.mcp_toggle, name="mcp_toggle"),
+    path("chat/mcp/confirm", views.mcp_confirm_tools, name="mcp_confirm_tools"),
     path("chat/mcp/builtin", views.mcp_builtin, name="mcp_builtin"),
 ]

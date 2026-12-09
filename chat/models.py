@@ -74,7 +74,15 @@ class MCPServerConfig(models.Model):
     env = models.JSONField(default=dict, blank=True)        # stdio：环境变量
     cwd = models.CharField(max_length=255, blank=True)      # stdio：工作目录
     url = models.CharField(max_length=512, blank=True)      # sse：端点地址
+    # sse：随请求发送的 HTTP 头（鉴权用，如 Authorization）。同 env 一样
+    # 值可能含密钥：页面只显示键名列表，永不回显值本身。
+    headers = models.JSONField(default=dict, blank=True)
     enabled = models.BooleanField(default=True)
+    # 工具清单指纹（rug pull 防护）：用户上次确认过的工具清单哈希。
+    # 每次连接重新计算比对，变了就在管理页标出"工具描述已变更"。
+    # 空串 = 从未确认过（新服务或历史数据），首次确认后写入。
+    tool_digest = models.CharField(max_length=64, blank=True, default="")
+    tool_confirmed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
