@@ -30,6 +30,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,11 @@ SKILLS_DIR = PROJECT_ROOT / "skills"
 
 MAX_BODY_CHARS = 8000          # 单次加载上限，避免把上下文塞爆
 _FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.S)
+
+# 调用策略：both = 显式（用户 /命令）+ 隐式（模型自主加载）均可；
+# explicit = 仅显式，off = 停用。模式由宿主通过 resolver 回调提供
+# （本模块不依赖 Django，chat.models.SkillMode.mode_for 就是这样一个回调）。
+MODE_BOTH, MODE_EXPLICIT, MODE_OFF = "both", "explicit", "off"
 
 
 @dataclass
@@ -137,15 +143,23 @@ class SkillLibrary:
                 return skill
         return None
 
-    def prompt_block(self) -> str:
-        """注入 system prompt 的清单。没有技能时返回空串，行为与从前完全一致。"""
+    def prompt_block(self, mode_resolver: Callable[[str], str] | None = None) -> str:
+        """注入 system prompt 的清单。没有技能时返回空串，行为与从前完全一致。
+
+        mode_resolver(slug) 返回该技能的调用策略（缺省视为 both）：
+        explicit/off 的技能不进索引——模型不需要知道仅显式技能的存在，
+        即使它凭记忆猜到名字来 load_skill 也会被拒（见 load_skill_tool），双保险。
+        """
         skills = self.load_all()
+        if mode_resolver is not None:
+            skills = [s for s in skills if mode_resolver(s.slug) == MODE_BOTH]
         if not skills:
             return ""
         lines = [
             "## 可用技能（Skill）",
             "下面是本环境内置的操作手册索引。它们**不会自动生效**：",
             "当任务与某条描述相关时，先调用 `load_skill` 读取全文，再按其中的步骤作答。",
+            "用户也可以用 `/技能名` 显式调用某个技能——看到用户消息以已知技能名开头时，按其中步骤作答。",
             "不相关就不要加载，避免浪费上下文。",
             "",
         ]
@@ -153,11 +167,13 @@ class SkillLibrary:
         return "\n".join(lines)
 
 
-def load_skill_tool(library: SkillLibrary):
+def load_skill_tool(library: SkillLibrary, mode_resolver: Callable[[str], str] | None = None):
     """把"读全文"包装成一个工具，交给模型自主决定何时调用。
 
     刻意做成普通工具而不是特殊机制：这样它自然复用了已有的 tool call 循环、
     事件流与前端展示，不必新增协议。
+
+    mode_resolver 同 prompt_block：explicit/off 的技能拒绝模型自主加载。
     """
     from .tools import tool as register_tool
 
@@ -168,6 +184,45 @@ def load_skill_tool(library: SkillLibrary):
         if skill is None:
             available = ", ".join(s.name for s in library.load_all()) or "（无）"
             return f"没有名为 {name} 的技能。可用技能：{available}"
+        if mode_resolver is not None:
+            mode = mode_resolver(skill.slug)
+            if mode == MODE_EXPLICIT:
+                return f"技能「{skill.name}」已限制为仅限用户显式调用，不能由模型自动加载。"
+            if mode == MODE_OFF:
+                return f"技能「{skill.name}」已停用。"
         return skill.full_text()
 
     return load_skill
+
+
+def parse_slash_invocation(text: str, library: SkillLibrary) -> tuple[Skill, str] | None:
+    """解析显式调用：用户输入 `/技能名 请求` 时返回 (技能, 剩余文本)。
+
+    只有首个 token 恰好命中已知技能（slug 或 name，大小写不敏感）才算数；
+    其余任何情况（普通消息、/usr/bin 这类路径、拼错的命令）返回 None，
+    由调用方按普通消息处理——不做报错，保证斜杠路径等输入不受影响。
+    """
+    if not text.startswith("/"):
+        return None
+    token = text[1:].split(None, 1)
+    if not token:
+        return None
+    skill = library.get(token[0])
+    if skill is None:
+        return None
+    rest = token[1].strip() if len(token) > 1 else ""
+    return skill, rest
+
+
+def format_explicit_invocation(skill: Skill, rest: str) -> str:
+    """显式调用时发给模型的展开文本：技能全文 + 本轮请求。
+
+    落库仍存用户原文 /命令；这份展开只是发给模型的那条 user 消息，
+    与 system prompt 的渐进式披露一致——历史里其余轮次只看到原文。
+    """
+    ask = rest if rest else "（无附加请求：请用几句话介绍这个技能的用途和适用场景）"
+    return (
+        f"【用户通过斜杠命令显式调用了技能「{skill.name}」，"
+        f"以下是技能全文，请严格按其中的步骤处理本轮请求】\n\n"
+        f"{skill.full_text()}\n\n---\n本轮请求：{ask}"
+    )

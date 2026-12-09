@@ -14,6 +14,8 @@
 - POST /chat/mcp/save          新增或更新一个 MCP 服务
 - POST /chat/mcp/delete        删除一个数据库里的 MCP 服务
 - POST /chat/mcp/test          试连一个服务并列出它能提供的工具
+- GET  /chat/skills            技能列表 + 各自的调用策略（设置面板用）
+- POST /chat/skills-mode       设置一个技能的调用策略（both/explicit/off）
 """
 import json
 import logging
@@ -28,18 +30,19 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
-from agent_engine.agent import CancelToken, _ensure_skills, run_agent
+from agent_engine.agent import CancelToken, _ensure_skills, get_skill_library, run_agent
 from agent_engine.approvals import ApprovalCoordinator
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
+from agent_engine.skills import format_explicit_invocation, parse_slash_invocation
 from agent_engine.tools import build_tools_schema
 from agent_engine.tool_digest import tool_digest
 
 from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
 from .history import compaction_info, load_for_model, maybe_compact
-from .models import ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig
+from .models import ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig, SkillMode
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +192,49 @@ def tools(request):
     })
 
 
+def skills(request):
+    """技能列表 + 各自的调用策略。设置面板的「技能」tab 用。
+
+    与 /chat/tools 同理先调 _ensure_skills()：保证冷启动时技能已扫描、
+    load_skill 工具已注册。策略从 SkillMode 表逐个查，没记录 = both。
+    """
+    _ensure_skills(SkillMode.mode_for)
+    items = []
+    for s in get_skill_library().load_all():
+        items.append({
+            "slug": s.slug,
+            "name": s.name,
+            "description": s.description,
+            "when": s.when,
+            "mode": SkillMode.mode_for(s.slug),
+        })
+    return JsonResponse({"skills": items})
+
+
+@csrf_exempt
+def skill_mode_save(request):
+    """设置一个技能的调用策略。POST {"slug": "...", "mode": "both"|"explicit"|"off"}"""
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = _json_body(request)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+
+    slug = str(data.get("slug", "")).strip()
+    mode = str(data.get("mode", "")).strip()
+    if not slug:
+        return JsonResponse({"error": "slug 不能为空"}, status=400)
+    if mode not in ("both", "explicit", "off"):
+        return JsonResponse({"error": "mode 必须是 both / explicit / off"}, status=400)
+    # 只允许给已知技能设模式，防手滑拼出永远不生效的孤儿记录
+    if get_skill_library().get(slug) is None:
+        return JsonResponse({"error": f"没有名为 {slug} 的技能"}, status=404)
+
+    SkillMode.set_mode(slug, mode)
+    return JsonResponse({"ok": True, "slug": slug, "mode": mode})
+
+
 def current_config(request):
     """返回当前生效配置（数据库优先，空值回退 .env）；api_key 只返回是否已配置，绝不回传明文。"""
     db_config = LLMConfig.singleton()
@@ -270,9 +316,32 @@ def chat_stream(request):
     # 加载要发给模型的历史（最新摘要 + 摘要覆盖点之后的消息），再追加本次用户消息。
     # 注意这跟 /chat/history 返回的不是一回事：那边永远是完整原文。
     history_messages = load_for_model(session_id)
-    user_message = {"role": "user", "content": user_text}
+
+    # ---------- 显式调用（/技能名 [请求]）----------
+    # 只认首个 token 恰好命中已知技能的输入；/usr/bin、拼错的命令都按普通消息透传。
+    slash = parse_slash_invocation(user_text, get_skill_library())
+    model_message = {"role": "user", "content": user_text}
+    disabled_notice = None
+    if slash is not None:
+        skill, rest = slash
+        mode = SkillMode.mode_for(skill.slug)
+        if mode == "off":
+            # 停用的技能：直接回提示，不调 LLM（省钱、响应也确定）。
+            # 落库走下面的 persist（done 事件），历史里用户原文 + assistant 提示都在。
+            available = "、".join(
+                s.name for s in get_skill_library().load_all()
+                if SkillMode.mode_for(s.slug) != "off") or "（无）"
+            disabled_notice = f"技能「{skill.name}」已停用，无法调用。可用技能：{available}"
+        elif mode == "explicit" or mode == "both":
+            # 发给模型的消息换成展开版（技能全文 + 本轮请求）；
+            # 落库仍存用户原文 /命令，前端刷新后看到的还是原输入。
+            model_message = {"role": "user", "content": format_explicit_invocation(skill, rest)}
+
+    user_message = model_message
     history_messages.append(user_message)
-    ChatMessage.objects.create(session_id=session_id, role="user", payload=user_message)
+    # 落库的是用户原文（user_text），不是发给模型的展开版
+    original = {"role": "user", "content": user_text}
+    ChatMessage.objects.create(session_id=session_id, role="user", payload=original)
 
     def persist(event: dict) -> None:
         """落库。只在请求线程里调用：sqlite 的写锁跨线程容易撞成 table is locked。"""
@@ -299,6 +368,15 @@ def chat_stream(request):
     info = compaction_info(compaction)
     if info:
         compaction_event = {'type': 'compaction', **info}
+
+    # 显式调用命中已停用技能：不走 agent 循环，直接回一条 done（persist 会把
+    # 它作为 assistant 消息落库），省一次 LLM 调用。
+    if disabled_notice:
+        def disabled_stream():
+            event = {"type": "done", "content": disabled_notice}
+            persist(event)
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        return StreamingHttpResponse(disabled_stream(), content_type="text/event-stream")
 
     def event_stream():
         # run_agent 放到工作线程里跑，请求线程只负责"转发事件 + 探测断开"。
@@ -330,7 +408,8 @@ def chat_stream(request):
                 if compaction_event is not None:
                     events.put(compaction_event)
                 for event in run_agent(history_messages, llm_config, mcp_hub=hub,
-                                       cancel=cancel, approvals=coordinator):
+                                       cancel=cancel, approvals=coordinator,
+                                       skill_mode_resolver=SkillMode.mode_for):
                     events.put(event)
             except Exception:
                 # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等

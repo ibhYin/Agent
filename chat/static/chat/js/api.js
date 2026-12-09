@@ -55,6 +55,16 @@ const api = {
 
   tools: (withMcp = false) => requestJSON(`/chat/tools${withMcp ? "?with_mcp=1" : ""}`),
 
+  // ---------- 技能 ----------
+  skills: () => requestJSON("/chat/skills"),
+
+  // mode: "both"（均可）| "explicit"（仅显式 /命令）| "off"（停用）
+  setSkillMode: (slug, mode) =>
+    requestJSON("/chat/skills-mode", {
+      method: "POST",
+      body: JSON.stringify({ slug, mode }),
+    }),
+
   config: () => requestJSON("/chat/config"),
 
   saveConfig: (cfg) =>

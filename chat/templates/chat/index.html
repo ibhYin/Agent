@@ -175,6 +175,7 @@
     <button class="tab active" data-tab="llm">LLM</button>
     <button class="tab" data-tab="theme">外观</button>
     <button class="tab" data-tab="mcp">MCP 服务</button>
+    <button class="tab" data-tab="skills">技能</button>
     <button class="tab" data-tab="tools">可用工具</button>
   </div>
 
@@ -291,6 +292,13 @@
       </div>
       <div id="mcp-status" class="status-line"></div>
       <p class="hint">工具会以 <kbd>服务名__工具名</kbd> 出现在模型可用的工具列表。同名服务以数据库为准，覆盖 mcp.json。</p>
+    </section>
+
+    <!-- 技能 -->
+    <section class="tab-panel" data-panel="skills">
+      <p class="hint" style="margin:0 0 8px">技能是按需加载的操作手册（<kbd>skills/*/SKILL.md</kbd>）。模型相关时自主读取（隐式），用户也可在聊天框输入 <kbd>/技能名 [请求]</kbd> 显式调用。这里控制每个技能允许哪种调用方式。</p>
+      <div id="skill-list" class="tool-list"></div>
+      <p class="hint">仅显式 = 模型不自动加载，只有 /命令 能触发；停用 = 两种调用都拒绝。改动立即生效。</p>
     </section>
 
     <!-- 工具 -->

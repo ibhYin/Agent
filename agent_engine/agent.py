@@ -46,20 +46,42 @@ SYSTEM_PROMPT = """你是运行在智能体循环中的助手，通过工具帮�
 # 每次请求都重新扫描目录会让 system prompt 抖动，也让工具 schema 不稳定。
 _SKILL_LIBRARY = SkillLibrary()
 _SKILLS_READY = False
+# 当前请求的技能模式 resolver。load_skill 工具注册只有一次，模式却是按请求变的
+# （用户在设置面板改完下一轮就要生效），所以工具内部通过这个模块级变量动态读取。
+_SKILL_MODE_RESOLVER = None
 
 
-def _ensure_skills() -> str:
-    """注册 load_skill 工具并返回要注入的清单块（没有技能时返回空串）。"""
-    global _SKILLS_READY
+def _ensure_skills(mode_resolver=None) -> str:
+    """注册 load_skill 工具并返回要注入的清单块（没有技能时返回空串）。
+
+    mode_resolver(slug) -> "both"|"explicit"|"off"（缺省视为 both），
+    由宿主传入（见 chat.views）；None = 不限制，全部按 both 处理。
+    """
+    global _SKILLS_READY, _SKILL_MODE_RESOLVER
+    _SKILL_MODE_RESOLVER = mode_resolver
     if not _SKILLS_READY:
-        load_skill_tool(_SKILL_LIBRARY)
+        # resolver 用 lambda 延迟读取：注册是进程内一次性的，模式按请求变
+        load_skill_tool(_SKILL_LIBRARY, lambda slug: _current_mode(slug))
         _SKILLS_READY = True
-    return _SKILL_LIBRARY.prompt_block()
+    return _SKILL_LIBRARY.prompt_block(mode_resolver)
+
+
+def _current_mode(slug: str) -> str:
+    """load_skill 工具执行时查当前请求的 resolver；没有则视为 both。"""
+    if _SKILL_MODE_RESOLVER is None:
+        return "both"
+    return _SKILL_MODE_RESOLVER(slug)
+
+
+def get_skill_library() -> SkillLibrary:
+    """只读访问器：宿主（chat.views）做 /命令 解析时用它，避免引用私有单例。"""
+    return _SKILL_LIBRARY
 
 
 def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None,
               cancel: threading.Event | None = None,
-              approvals: ApprovalCoordinator | None = None):
+              approvals: ApprovalCoordinator | None = None,
+              skill_mode_resolver=None):
     """消息历史 -> 事件流。事件类型：
     - {"type":"text_delta","content"}   模型输出文本分片（前端打字机效果）
     - {"type":"tool_start","id","name","args","source"}  开始执行某个工具
@@ -83,6 +105,11 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     在执行前先 yield approval_required 事件并阻塞等待用户决策；
     不传则视为宿主没有确认通道——需确认的工具一律拒绝执行（MCP 的
     host-mediated consent 语义：没有宿主中介就不该执行有副作用的操作）。
+
+    skill_mode_resolver：可选回调 slug -> "both"|"explicit"|"off"（缺省视为 both）。
+    控制每个技能的调用策略：explicit/off 的技能不进 system prompt 索引、
+    load_skill 拒绝加载（仅用户显式 /命令 可用，见 chat/views.py）。
+    不传则全部按 both 处理，引擎独立使用时行为与从前一致。
     """
     cfg = config.get_config(llm_config)
     if not cfg["api_key"]:
@@ -98,7 +125,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     # 这就是渐进式披露——20 个技能也只占几百字符。
     # 必须在 build_tools_schema() 之前：load_skill 工具要在这里注册，
     # 否则它虽然能执行，却不会出现在模型可见的工具清单里。
-    skill_block = _ensure_skills()
+    skill_block = _ensure_skills(skill_mode_resolver)
     system_prompt = SYSTEM_PROMPT
     if skill_block:
         system_prompt = f"{SYSTEM_PROMPT}\n\n{skill_block}"

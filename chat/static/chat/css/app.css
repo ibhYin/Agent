@@ -1304,6 +1304,17 @@ select option { background: var(--panel); color: var(--text); }
 .server-tools.err { color: var(--red); }
 .server-tools.show { display: block; }
 
+/* 技能卡片：复用 server-card 外壳，加一行策略下拉 */
+.skill-mode-row { margin-top: 7px; display: flex; }
+.skill-mode-select {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
 .empty-note {
   padding: 20px 10px;
   text-align: center;

@@ -210,7 +210,7 @@ class ChatStreamCompactionTest(TestCase):
     def _stream(self, message: str = "新问题"):
         captured = {}
 
-        def fake_agent(messages, llm_config=None, mcp_hub=None, cancel=None, approvals=None):
+        def fake_agent(messages, llm_config=None, mcp_hub=None, cancel=None, approvals=None, **kwargs):
             captured["messages"] = messages
             yield {"type": "done", "content": "ok"}
 

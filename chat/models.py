@@ -90,6 +90,33 @@ class MCPServerConfig(models.Model):
 
 
 
+class SkillMode(models.Model):
+    """技能调用策略（按 slug 一行）。
+
+    三档：both = 用户斜杠调用与模型自主加载均可（默认，无记录时同此）；
+    explicit = 仅限用户 /技能名 显式调用，模型自主 load_skill 被拒、
+    技能也不进 system prompt 索引；off = 停用，两种调用都拒绝。
+    与 LLMConfig/MCPServerConfig 一样走"数据库优先"：改策略即时生效，
+    不用重启（技能文档本身每次请求重扫，见 agent_engine/skills.py）。
+    """
+
+    MODE_CHOICES = [("both", "均可"), ("explicit", "仅显式"), ("off", "停用")]
+
+    slug = models.CharField(max_length=64, unique=True)
+    mode = models.CharField(max_length=8, choices=MODE_CHOICES, default="both")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def mode_for(cls, slug: str) -> str:
+        """查某技能的策略；没有记录 = 用户从没改过 = both。"""
+        row = cls.objects.filter(slug=slug).first()
+        return row.mode if row else "both"
+
+    @classmethod
+    def set_mode(cls, slug: str, mode: str) -> None:
+        cls.objects.update_or_create(slug=slug, defaults={"mode": mode})
+
+
 class ChatCompaction(models.Model):
     """一次「把最老的一段压成摘要」的记录。
 

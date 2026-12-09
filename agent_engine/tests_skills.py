@@ -123,5 +123,97 @@ class SkillInjectionTest(unittest.TestCase):
             self.assertIn("sqlite-query", fn("nope"))
 
 
+class SkillModeFilterTest(unittest.TestCase):
+    """调用策略（both/explicit/off）：explicit/off 不进索引，load_skill 拒绝。"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lib = _make_library(Path(self.tmp.name))
+
+    def test_explicit_skill_not_in_prompt_block(self):
+        block = self.lib.prompt_block(lambda slug: "explicit")
+        self.assertEqual(block, "")  # 唯一技能被过滤后为空
+
+    def test_off_skill_not_in_prompt_block(self):
+        block = self.lib.prompt_block(lambda slug: "off")
+        self.assertEqual(block, "")
+
+    def test_both_skill_still_in_prompt_block(self):
+        block = self.lib.prompt_block(lambda slug: "both")
+        self.assertIn("sqlite-query", block)
+
+    def test_load_skill_rejects_explicit(self):
+        from agent_engine.skills import load_skill_tool
+        fn = load_skill_tool(self.lib, lambda slug: "explicit")
+        self.assertIn("仅限用户显式调用", fn("sqlite-query"))
+        self.assertNotIn("详细步骤", fn("sqlite-query"))  # 全文不能泄露
+
+    def test_load_skill_rejects_off(self):
+        from agent_engine.skills import load_skill_tool
+        fn = load_skill_tool(self.lib, lambda slug: "off")
+        self.assertIn("已停用", fn("sqlite-query"))
+
+    def test_load_skill_allows_both(self):
+        from agent_engine.skills import load_skill_tool
+        fn = load_skill_tool(self.lib, lambda slug: "both")
+        self.assertIn("详细步骤", fn("sqlite-query"))
+
+
+class SlashInvocationTest(unittest.TestCase):
+    """显式调用解析：只认 /首个token 命中已知技能的输入，其余透传。"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lib = _make_library(Path(self.tmp.name))
+
+    def _parse(self, text):
+        from agent_engine.skills import parse_slash_invocation
+        return parse_slash_invocation(text, self.lib)
+
+    def test_slug_with_request(self):
+        result = self._parse("/sqlite-query 查一下用户表")
+        self.assertIsNotNone(result)
+        skill, rest = result
+        self.assertEqual(skill.slug, "sqlite-query")
+        self.assertEqual(rest, "查一下用户表")
+
+    def test_slug_without_request(self):
+        result = self._parse("/sqlite-query")
+        self.assertIsNotNone(result)
+        self.assertEqual(result[1], "")
+
+    def test_name_case_insensitive(self):
+        result = self._parse("/SQLite-Query")
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0].slug, "sqlite-query")
+
+    def test_unknown_command_passes_through(self):
+        self.assertIsNone(self._parse("/nope"))
+
+    def test_path_like_input_passes_through(self):
+        self.assertIsNone(self._parse("/usr/bin/python"))
+
+    def test_plain_text_passes_through(self):
+        self.assertIsNone(self._parse("你好，帮我查个数据"))
+
+    def test_bare_slash_passes_through(self):
+        self.assertIsNone(self._parse("/"))
+
+    def test_format_explicit_invocation(self):
+        from agent_engine.skills import format_explicit_invocation
+        skill = self.lib.get("sqlite-query")
+        text = format_explicit_invocation(skill, "查用户表")
+        self.assertIn("显式调用", text)
+        self.assertIn("详细步骤", text)              # 全文展开
+        self.assertIn("本轮请求：查用户表", text)
+        # 无请求时引导模型介绍技能
+        text2 = format_explicit_invocation(skill, "")
+        self.assertIn("介绍这个技能", text2)
+
+
 if __name__ == "__main__":
     unittest.main()

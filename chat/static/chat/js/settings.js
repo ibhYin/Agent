@@ -22,6 +22,7 @@ const settings = (() => {
     loadConfig();
     loadTools();
     loadServers();
+    loadSkills();
   }
 
   function close() {
@@ -298,6 +299,66 @@ const settings = (() => {
     }
   }
 
+  // ---------- 技能 ----------
+
+  async function loadSkills() {
+    const box = document.getElementById("skill-list");
+    box.innerHTML = '<div class="empty-note">加载中…</div>';
+    try {
+      const data = await api.skills();
+      const skills = data.skills || [];
+      box.innerHTML = "";
+      if (!skills.length) {
+        box.innerHTML =
+          '<div class="empty-note">还没有技能<br>在项目 skills/ 目录下建 &lt;名称&gt;/SKILL.md 即可</div>';
+        return;
+      }
+      for (const s of skills) box.appendChild(renderSkillCard(s));
+    } catch (e) {
+      box.innerHTML = "";
+      box.appendChild(ui.el("div", "empty-note", "加载失败：" + e.message));
+    }
+  }
+
+  function renderSkillCard(skill) {
+    const card = ui.el("div", "server-card");
+    const head = ui.el("div", "server-head");
+    head.appendChild(ui.el("span", "server-name", skill.name));
+    card.appendChild(head);
+    card.appendChild(ui.el("div", "server-cmd", skill.description || ""));
+
+    const row = ui.el("div", "skill-mode-row");
+    const select = document.createElement("select");
+    select.className = "skill-mode-select";
+    select.setAttribute("aria-label", `技能「${skill.name}」的调用策略`);
+    for (const [value, label] of [
+      ["both", "均可（显式 /命令 + 模型自主）"],
+      ["explicit", "仅显式（/命令）"],
+      ["off", "停用"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      if (skill.mode === value) opt.selected = true;
+      select.appendChild(opt);
+    }
+    // 改动即存：失败时滚回旧值并提示
+    select.addEventListener("change", async () => {
+      const prev = skill.mode;
+      try {
+        await api.setSkillMode(skill.slug, select.value);
+        skill.mode = select.value;
+        ui.toast(`技能「${skill.name}」已更新`, "ok");
+      } catch (e) {
+        select.value = prev;
+        ui.toast(`保存失败：${e.message}`, "err");
+      }
+    });
+    row.appendChild(select);
+    card.appendChild(row);
+    return card;
+  }
+
   // ---------- 初始化 ----------
 
   function init() {
@@ -336,5 +397,5 @@ const settings = (() => {
     loadTools();
   }
 
-  return { init, open, close, loadConfig, loadTools, loadServers };
+  return { init, open, close, loadConfig, loadTools, loadServers, loadSkills };
 })();

@@ -222,7 +222,7 @@ class ChatStreamDisconnectTest(TestCase):
 
         seen = {}
 
-        def agent(messages, llm_config, mcp_hub=None, cancel=None, approvals=None):
+        def agent(messages, llm_config, mcp_hub=None, cancel=None, approvals=None, **kwargs):
             seen["cancel"] = cancel
             yield {"type": "text_delta", "content": "半句"}
             # 模拟"模型还在想"：一直等到被取消
@@ -246,7 +246,7 @@ class ChatStreamDisconnectTest(TestCase):
 
     def test_disconnect_persists_partial_answer_and_keeps_history_consistent(self):
         """断开后：半截回答落库；没执行的工具补占位结果，历史自洽。"""
-        def agent(messages, llm_config, mcp_hub=None, cancel=None, approvals=None):
+        def agent(messages, llm_config, mcp_hub=None, cancel=None, approvals=None, **kwargs):
             assistant = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "c1", "type": "function", "function": {"name": "calculate", "arguments": "{}"}},
                 {"id": "c2", "type": "function", "function": {"name": "calculate", "arguments": "{}"}},
