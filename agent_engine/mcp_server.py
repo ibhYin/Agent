@@ -50,8 +50,71 @@ def _make_handlers(registry: dict):
             )
         return types.ListToolsResult(tools=tools)
 
+    async def confirm_dangerous(ctx, name: str, arguments: dict) -> str | None:
+        """危险工具执行前，反向请求客户端向用户要一次确认（elicitation）。
+
+        这是 MCP 的服务端反向请求能力：平时都是客户端问服务端，这里是
+        服务端请客户端把请求拿给用户看——把 host-mediated consent 从
+        本项目 agent 内部推广到协议层，任何支持 elicitation 的 Host
+        （Claude Desktop 等）都会弹出确认。
+
+        降级策略（能力必须存在，但可以不用）：
+        - 客户端握手时没声明 elicitation 能力 → 静默放行，行为与从前一致；
+          有副作用的兜底是客户端自己的确认机制（本项目的 MCP 客户端就有）。
+        - 用户 decline / cancel → 返回错误文本，不执行。
+        返回 None 表示放行，字符串表示拒绝原因。
+        """
+        caps = ctx.session.client_capabilities
+        if caps is None or caps.elicitation is None:
+            return None
+
+        from .tools import _func_of
+
+        entry = registry.get(name)
+        is_dangerous = bool(entry[1].get("dangerous")) if isinstance(entry, tuple) else False
+        if not is_dangerous:
+            return None
+
+        summary = "; ".join(f"{k}={str(v)[:60]}" for k, v in (arguments or {}).items()) or "（无参数）"
+        try:
+            result = await ctx.session.elicit_form(
+                message=f"工具「{name}」有副作用，允许这次执行吗？\n参数：{summary}",
+                requested_schema={
+                    "type": "object",
+                    "properties": {
+                        "confirm": {
+                            "type": "boolean",
+                            "title": "确认执行",
+                            "description": "勾选表示允许这次调用",
+                        }
+                    },
+                    "required": ["confirm"],
+                },
+                # 必须带：elicit_form 不带 related_request_id 时走连接级通道，
+                # 而 SDK 2.3 在 loop 模式下装的是 NotifyOnlyOutbound（只准通知、
+                # 不准请求），必然 NoBackChannelError。带上后走请求级通道
+                # （复用当前 tools/call 的响应流），才能真的到客户端回调。
+                related_request_id=ctx.request_id,
+            )
+        except Exception as e:
+            # 反向请求失败（客户端声明了能力但实现有 bug、连接半途断掉等）：
+            # 按拒绝处理——确认通道坏了就该停，不能悄悄放行
+            logger.warning("elicitation 请求失败：%s", e)
+            return f"确认流程异常（{type(e).__name__}），操作未执行"
+
+        if result.action == "accept" and (result.content or {}).get("confirm") is True:
+            return None
+        return "用户在确认弹窗中拒绝了本次执行"
+
     async def call_tool(ctx, params) -> types.CallToolResult:
         """按 MCP 规范：工具自身错误放内容里 + isError=True，协议错误只用于框架问题。"""
+        denial = await confirm_dangerous(ctx, params.name, params.arguments or {})
+        if denial:
+            logger.info("tool %s denied via elicitation: %s", params.name, denial[:100])
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=denial)],
+                is_error=True,
+            )
         text, failed = execute_tool_result(params.name, params.arguments or {}, registry)
         if failed:
             logger.info("tool %s failed: %s", params.name, text.replace("\n", " ")[:200])

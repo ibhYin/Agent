@@ -21,18 +21,23 @@ TOOL_REGISTRY: dict[str, tuple[callable, dict]] = {}
 _TYPE_MAP = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
 
-def tool(func=None, *, requires_confirmation: bool = False):
+def tool(func=None, *, requires_confirmation: bool = False, dangerous: bool = False):
     """装饰器：把函数注册为工具（函数名 = 工具名）。
 
-    requires_confirmation=True：有副作用的工具，执行前要用户确认
+    requires_confirmation=True：有副作用的工具，本 agent 执行前要用户确认
     （host-mediated consent，见 agent_engine/approvals.py）。
-    只读工具不打扰用户，默认 False。两种用法：
+    dangerous=True：作为 MCP 服务对外暴露时，执行前反向请求客户端弹确认
+    （elicitation，见 agent_engine/mcp_server.py）。客户端不支持时静默放行。
+    只读工具不打扰用户，默认都是 False。两种用法：
 
         @tool                      # 普通工具
         @tool(requires_confirmation=True)   # 需确认工具
     """
     def register(f):
-        TOOL_REGISTRY[f.__name__] = (f, {"requires_confirmation": bool(requires_confirmation)})
+        TOOL_REGISTRY[f.__name__] = (f, {
+            "requires_confirmation": bool(requires_confirmation),
+            "dangerous": bool(dangerous),
+        })
         return f
     # 裸用法 @tool：func 直接传入；带参用法 @tool(...)：返回注册器
     return register(func) if func is not None else register
@@ -171,7 +176,7 @@ def _resolve_safe_path(path: str) -> Path:
     return p
 
 
-@tool(requires_confirmation=True)
+@tool(requires_confirmation=True, dangerous=True)
 def write_file(path: str, content: str) -> str:
     """把内容写入工作区文件（仅限 workspace/ 目录内，使用相对路径，如 "result.txt"），返回写入的文件路径。"""
     p = _resolve_safe_path(path)

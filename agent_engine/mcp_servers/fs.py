@@ -89,7 +89,7 @@ def read_text(path: str, max_chars: int = 8000) -> str:
     return text
 
 
-@tool
+@tool(requires_confirmation=True, dangerous=True)
 def write_text(path: str, content: str) -> str:
     """把文本写入沙箱内文件（不存在会创建父目录）。path 相对根目录。"""
     target = _resolve(path)
