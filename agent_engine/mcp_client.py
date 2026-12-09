@@ -51,6 +51,7 @@ class MCPServerSpec:
     env: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
     url: str = ""                      # sse 必填，如 "http://127.0.0.1:8022/sse"
+    headers: dict[str, str] = field(default_factory=dict)  # sse 可选，如 Authorization
     enabled: bool = True
 
     @classmethod
@@ -63,6 +64,7 @@ class MCPServerSpec:
             env=dict(data.get("env") or {}),
             cwd=data.get("cwd") or None,
             url=str(data.get("url", "")),
+            headers=dict(data.get("headers") or {}),
             enabled=bool(data.get("enabled", True)),
         )
 
@@ -78,6 +80,11 @@ class MCPServerSpec:
             return "stdio 方式必须填写启动命令"
         if self.transport == "sse" and not self.url:
             return "sse 方式必须填写 URL"
+        if self.headers:
+            if self.transport != "sse":
+                return "headers 只支持 sse 方式"
+            if not all(isinstance(v, str) for v in self.headers.values()):
+                return "headers 的值必须是字符串"
         return ""
 
 
@@ -287,7 +294,10 @@ class MCPClient:
         if self.spec.transport == "sse":
             from mcp.client.sse import sse_client
 
-            return Client(sse_client(self.spec.url))
+            # headers：远程服务的鉴权通道（如 Authorization: Bearer ...），
+            # 相当于图里说的"身份验证"——MCP 规范不管具体凭据怎么带，
+            # 由部署方通过配置注入
+            return Client(sse_client(self.spec.url, headers=self.spec.headers or None))
         params = StdioServerParameters(
             command=self.spec.command,
             args=self.spec.args,
