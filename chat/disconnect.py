@@ -9,7 +9,7 @@
 "无数据"，断开时返回 EOF（空字节）或 ConnectionResetError。
 
 所以这里给 WSGIRequestHandler.get_environ 打个小补丁，把底层 socket 塞进
-environ（键名 raw.socket）。chat/views.py 在心跳时读它来判断连接是否还在。
+environ（键名 raw.socket）。chat/views/stream.py 在心跳时读它来判断连接是否还在。
 
 适用范围：只对 runserver 有效。其他 WSGI/ASGI 服务器（gunicorn / daphne …）
 本身就会在断开时关闭响应迭代器，视图里的 finally 已经能处理，不需要这个钩子。

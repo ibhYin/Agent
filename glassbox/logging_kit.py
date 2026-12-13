@@ -7,7 +7,7 @@
   注入 record。因此 agent_engine 这类纯 Python 模块零改动即可把宿主
   设置的 ID 带进自己的日志。
 - 注意 contextvars 不跨 threading.Thread 传播：跨线程由宿主用
-  contextvars.copy_context() + ctx.run(...) 显式携带（见 chat/views.py）。
+  contextvars.copy_context() + ctx.run(...) 显式携带（见 chat/views/stream.py）。
 - 默认不记正文：业务打点只记元数据（长度/工具名/状态/耗时），
   truncated() 仅供 DEBUG 级截断预览使用。
 - SecretScrubFilter 是最后一道兜底网：即使某个调用点失误，

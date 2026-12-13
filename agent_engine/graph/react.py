@@ -123,7 +123,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
     skill_mode_resolver：可选回调 slug -> "both"|"explicit"|"off"（缺省视为 both）。
     控制每个技能的调用策略：explicit/off 的技能不进 system prompt 索引、
-    load_skill 拒绝加载（仅用户显式 /命令 可用，见 chat/views.py）。
+    load_skill 拒绝加载（仅用户显式 /命令 可用，见 chat/views/stream.py）。
     不传则全部按 both 处理，引擎独立使用时行为与从前一致。
 
     resume：可选的断点续跑入参（agent_engine/graph/checkpoint.py::ResumePoint，

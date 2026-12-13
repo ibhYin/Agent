@@ -5,7 +5,32 @@
 
 ## [Unreleased]
 
-（开发中、还没归入任何版本的改动）
+### 变更
+
+- 仓库目录按职责重排，行为不变：
+  - 测试集中到顶层 `tests/`（`engine/`、`chat/`、`eval/`），文件名统一 `test` 开头
+  - 引擎归组为 `graph/`（编排）、`tools/`、`memory/`、`mcp/`、`a2a/`
+  - 评测代码搬到顶层 `eval/`，和题库放在一起
+  - `chat/views.py` 拆成 `views/` 包
+  - 新增 `agent_engine/paths.py`：项目根目录只在这一处定义，没有 import 副作用
+- 命令行入口随之改名：
+
+  | 旧 | 新 |
+  |----|----|
+  | `python -m agent_engine.mcp_server` | `python -m agent_engine.mcp.server` |
+  | `python -m agent_engine.mcp_servers.fs` / `.sqlite` | `python -m agent_engine.mcp.servers.fs` / `.sqlite` |
+  | `python -m agent_engine.a2a_client` | `python -m agent_engine.a2a.client` |
+  | `python -m agent_engine.eval` | `python -m eval` |
+
+- 日志里的 logger 名跟着模块名变（例如 `agent_engine.agent` → `agent_engine.graph.react`，
+  `chat.views` → `chat.views.stream` 等）
+- CI 增加两道检查：用例数下限（测试一个都没被发现时 `manage.py test` 照样报通过）、
+  MCP 服务端的导入链不读 `.env`
+
+### 需要手动处理
+
+- 升级后在 `/mcp` 页对内置的 `filesystem`、`sqlite` 服务各点一次「更新配置」：
+  数据库里存的是旧的启动命令，不更新的话这两个服务的工具不会出现
 
 ## [0.1.0] - 2026-12-13
 

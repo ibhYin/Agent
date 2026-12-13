@@ -61,41 +61,49 @@ python manage.py runserver               # 打开 http://127.0.0.1:8000
 ## 项目结构
 
 ```
-agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
-├── tools.py           # 工具注册机制 + 4 个示例工具（@tool 装饰器）
-├── agent.py           # Agentic Loop 主循环（生成器，逐步 yield 事件）
-├── config.py          # 读取 .env：BASE_URL / API_KEY / MODEL
-├── context.py         # 发送前裁剪：修剪老工具正文 + 只发最近一段（数据库与页面仍完整）
-├── compaction.py      # 把最老的一段压成摘要（模型写 + 规则兜底）
-├── approvals.py       # 高风险工具的用户确认协调（token 发放 / 等待决策 / 超时）
-├── checkpoint.py      # 断点续跑的检查点结构与校验（纯 Python，引擎与宿主共用）
-├── planner.py         # 规划模式（plan-and-execute）：拆步骤 -> 确认 -> 并行执行 -> 重规划 -> 汇总
-├── tool_digest.py     # 远程工具清单指纹（防 rug pull：描述变了要重新确认）
-├── mcp_server.py      # 对外提供工具：MCP 服务端（stdio + SSE，可复用给本地服务）
-├── mcp_client.py      # 调用外部工具：MCP 客户端（同步/异步桥接，连接常驻）
-├── mcp_config.py      # 外部服务来源合并（mcp.json + 数据库）+ MCPHub 路由
-├── mcp_servers/       # 内置本地 MCP 服务（各自独立进程）
-│   ├── fs.py          #   文件系统：list / read / write / search（沙箱根目录）
-│   └── sqlite.py      #   SQLite 只读：list_tables / describe_table / query
-├── skills.py          # Skill 库：发现 + 摘要注入 + load_skill 工具
-├── a2a_protocol.py    # A2A v1.0 协议层：数据结构 / 状态机 / StreamResponse / AgentCard
-├── a2a_server.py      # A2A 任务执行器：run_agent 事件 -> Task 状态与产物
-├── a2a_client.py      # A2A v1.0 参考客户端（只用标准库，可当接入示例）
-├── architecture.py    # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
-├── eval/              # 任务级评测：题库加载 / 跑分 / 报告对比
-│   ├── dataset.py     #   评测集结构（Task）+ 题库体检
-│   ├── runner.py      #   逐题驱动 agent、按事件流判定、落盘报告
-│   └── compare.py     #   两份报告逐题对比（哪道由错变对 / 由对变错）
-├── skills/            # 技能文档（每个目录一个 SKILL.md）
-└── tests_*.py          # 各模块测试：mcp_server / mcp_sse / mcp_servers / mcp_client / skills / react / eval / context
-chat/                  # Django 层
-├── views.py           # 页面 / 会话 / 工具 / 配置 / 历史 / 聊天流 / MCP 服务管理 端点
+agent_engine/             # 智能体核心（不依赖 Django，可单独复用）
+├── graph/               # 编排：一次运行怎么推进（以后换编排框架只动这里）
+│   ├── react.py         #   ReAct 循环主循环（生成器，逐步 yield 事件）
+│   ├── planner.py       #   规划模式（plan-and-execute）：拆步骤 -> 确认 -> 并行执行 -> 重规划 -> 汇总
+│   └── checkpoint.py    #   断点续跑的检查点结构与校验（纯 Python，引擎与宿主共用）
+├── tools/               # 工具
+│   ├── registry.py      #   工具注册机制 + 4 个示例工具（@tool 装饰器）
+│   ├── skills.py        #   Skill 库：发现 + 摘要注入 + load_skill 工具
+│   └── digest.py        #   远程工具清单指纹（防 rug pull：描述变了要重新确认）
+├── memory/              # 上下文
+│   ├── context.py       #   发送前裁剪：修剪老工具正文 + 只发最近一段（数据库与页面仍完整）
+│   └── compaction.py    #   把最老的一段压成摘要（模型写 + 规则兜底）
+├── mcp/                 # MCP
+│   ├── client.py        #   调用外部工具：MCP 客户端（同步/异步桥接，连接常驻）
+│   ├── config.py        #   外部服务来源合并（mcp.json + 数据库）+ MCPHub 路由
+│   ├── server.py        #   对外提供工具：MCP 服务端（stdio + SSE，可复用给本地服务）
+│   └── servers/         #   内置本地 MCP 服务（各自独立进程）
+│       ├── fs.py        #     文件系统：list / read / write / search（沙箱根目录）
+│       └── sqlite.py    #     SQLite 只读：list_tables / describe_table / query
+├── a2a/                 # A2A
+│   ├── protocol.py      #   A2A v1.0 协议层：数据结构 / 状态机 / StreamResponse / AgentCard
+│   ├── server.py        #   A2A 任务执行器：run_agent 事件 -> Task 状态与产物
+│   └── client.py        #   A2A v1.0 参考客户端（只用标准库，可当接入示例）
+├── approvals.py         # 高风险工具的用户确认协调（token 发放 / 等待决策 / 超时）
+├── config.py            # 读取 .env：BASE_URL / API_KEY / MODEL
+├── paths.py             # PROJECT_ROOT：只定义路径、没有 import 副作用（独立的 MCP 进程也会导入它）
+└── architecture.py      # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
+├── views/              # 端点，按职责分模块；urls.py 经 __init__.py 的重新导出取视图函数
+│   ├── pages.py         #   页面：聊天首页 / MCP 管理页 / 架构图
+│   ├── sessions.py      #   会话与历史
+│   ├── tools.py         #   可用工具列表
+│   ├── skills.py        #   技能列表与调用策略
+│   ├── config.py        #   LLM 配置
+│   ├── stream.py        #   聊天流（SSE）与工具确认协调器登记表
+│   ├── runs.py          #   断点续跑 / 计划确认 / 规划模式
+│   ├── approvals.py     #   工具确认
+│   └── mcp.py           #   MCP 服务管理
 ├── a2a_views.py       # A2A 端点：AgentCard / 连接指南 / JSON-RPC / SSE
 ├── urls.py            # 路由表
 ├── models.py          # ChatSession + ChatMessage + ChatCompaction + LLMConfig + MCPServerConfig
 ├── history.py         # 发给模型的历史视图：摘要 + 覆盖点之后的消息（压缩的入口）
 ├── crypto.py          # API Key 对称加密（Fernet）
-├── tests_a2a.py       # A2A 测试：协议层 / 状态机 / 参考客户端
+├── middleware.py      # 请求级日志中间件：把 request_id 写进日志上下文
 ├── templates/chat/
 │   ├── index.html     #   页面骨架（三段式：左栏 / 中栏 / 右栏）
 │   ├── mcp.html       #   MCP 管理页
@@ -112,6 +120,16 @@ chat/                  # Django 层
         ├── mcp.js     #   MCP 管理页交互
         ├── architecture.js  # 架构图渲染
         └── settings.js#   设置抽屉：LLM / MCP 服务 / 可用工具
+eval/                    # 任务级评测：引擎的使用方，和题库放在一起
+├── tasks.json          # 题库（33 题）
+├── dataset.py          #   评测集结构（Task）+ 题库体检
+├── runner.py           #   逐题驱动 agent、按事件流判定、落盘报告
+└── compare.py          #   两份报告逐题对比（哪道由错变对 / 由对变错）
+skills/                  # 技能文档（每个目录一个 SKILL.md）
+tests/                   # 全部测试（manage.py test 只发现 test 开头的文件）
+├── engine/             #   引擎：react / planner / checkpoint / tools / skills / memory / mcp / a2a
+├── chat/               #   宿主：聊天流 / 续跑 / 计划 / 日志 / A2A 端点 / MCP 管理
+└── eval/               #   评测子系统（判定器 / 多轮 / 落盘）
 docs/                  # 设计与取舍记录（不是代码）
 └── memory-strategy.md #   上下文策略的每次改动：为什么改 / 改了什么 / 效果 / 结果
 ```
@@ -194,7 +212,7 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 
 ### 事件流（前端如何实时展示）
 
-`agent.py` 的 `run_agent()` 是生成器，每一步 `yield` 一个事件，Django 视图转成 SSE 推给浏览器：
+`graph/react.py` 的 `run_agent()` 是生成器，每一步 `yield` 一个事件，Django 视图转成 SSE 推给浏览器：
 
 ```
 后端 run_agent                       浏览器
@@ -309,7 +327,7 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 
 ## 工具怎么自动变成 LLM 认识的格式？
 
-LLM 不知道你的 Python 函数，需要一份 JSON 描述（schema）。`tools.py` 里的 `build_tools_schema()` 用 `inspect.signature()` **从函数签名自动生成**：
+LLM 不知道你的 Python 函数，需要一份 JSON 描述（schema）。`tools/registry.py` 里的 `build_tools_schema()` 用 `inspect.signature()` **从函数签名自动生成**：
 
 ```python
 @tool
@@ -338,7 +356,7 @@ def read_file(path: str) -> str:
 
 涉及文件路径的工具统一用 `_resolve_safe_path()` 保持沙箱约束（越界路径会返回错误文本给模型自行纠正）。
 
-上面这个 `read_file` 就是按这套流程内置进去的（见 `tools.py`），照抄它换函数名即可。
+上面这个 `read_file` 就是按这套流程内置进去的（见 `tools/registry.py`），照抄它换函数名即可。
 
 ## 把工具暴露成 MCP 服务（可选）
 
@@ -750,7 +768,7 @@ python -m agent_engine.mcp.servers.mine
 
 ### 实现上的两个坑（都是 anyio 的机制）
 
-1. **同步/异步接缝**：`run_agent()` 是同步生成器，MCP SDK 是全异步的。这里用「后台线程 + 常驻连接」桥接（`mcp_client.py`），`run_agent` 一行没改。备选方案是每次 `asyncio.run`（stdio 服务每次重开要 1–2 秒）或把整条链路改异步（动到教学核心代码）。
+1. **同步/异步接缝**：`run_agent()` 是同步生成器，MCP SDK 是全异步的。这里用「后台线程 + 常驻连接」桥接（`mcp/client.py`），`run_agent` 一行没改。备选方案是每次 `asyncio.run`（stdio 服务每次重开要 1–2 秒）或把整条链路改异步（动到教学核心代码）。
 
 2. **cancel scope 必须同进同出**：`Client.__aenter__()` 内部建立 anyio 的 cancel scope，要求"在哪个任务里进入就在哪个任务里退出"。所以连接、请求处理、关闭**全在同一个任务内**完成，跨线程只投递请求。否则关闭时抛 `Attempted to exit cancel scope in a different task`。同理，关闭不能靠 `loop.stop()`——那会在 `__aexit__` 执行到一半打断循环。
 
@@ -895,8 +913,8 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 
 ### 引擎侧接口（`agent_engine/`）
 
-- `checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖 Django
-- `planner.py`：`run_planned(...)`，与 `run_agent` 平级的编排器（见上文「规划模式」）
+- `graph/checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖 Django
+- `graph/planner.py`：`run_planned(...)`，与 `run_agent` 平级的编排器（见上文「规划模式」）
 - `run_agent(..., resume=..., pause_on_approval=..., extra_user_message=...)`：
   - `resume`：从第 N 轮继续、token 续算、补跑未完成的工具批次、挂起审批按 `decision` 处理
   - `pause_on_approval=True`：需确认的工具没有同步确认通道时 yield `paused` 事件后结束（A2A 用）
@@ -924,8 +942,8 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 | ID | 含义 | 由谁生成 |
 |----|------|---------|
 | `request_id` | 一次 HTTP 请求（中间件生成，12 位），响应头 `X-Request-ID` 可与页面报错对上号 | `chat/middleware.py` |
-| `session_id` | 会话（网页聊天与 A2A 的 `contextId` 同源） | `chat/views.py` / 客户端 |
-| `run_id` | 一次 agent 运行（= AgentRun 表主键；A2A 场景即 task_id） | `chat/views.py` / TaskStore |
+| `session_id` | 会话（网页聊天与 A2A 的 `contextId` 同源） | `chat/views/stream.py` / 客户端 |
+| `run_id` | 一次 agent 运行（= AgentRun 表主键；A2A 场景即 task_id） | `chat/views/stream.py` / TaskStore |
 | `task_id` | A2A 任务 | `TaskStore.create` |
 
 四个 ID 走 `contextvars` 承载、handler 侧统一注入（`glassbox/logging_kit.py`）。线程边界（聊天 worker 线程、A2A runner 线程）由宿主用 `copy_context().run(...)` / `log_context_setup` 显式携带——所以引擎一行日志也自动带着这串 ID。
@@ -1034,7 +1052,7 @@ python manage.py test tests.chat.test_chat.ArchitectureDataTest
 | 想改什么 | 改哪里 |
 |---|---|
 | 颜色、间距、响应式 | `chat/static/chat/css/app.css`（顶部是 CSS 变量） |
-| 加一个后端接口 | `chat/static/chat/js/api.js` + `chat/views.py` |
+| 加一个后端接口 | `chat/static/chat/js/api.js` + `chat/views/`（按职责选模块） |
 | 加一种消息/卡片样式 | `js/ui.js` |
 | 改右栏执行过程的展示 | `js/trace.js`（`addTool` / `finishTool` / `endTurn`） |
 | 改会话列表行为 | `js/sessions.js` |
@@ -1048,6 +1066,6 @@ python manage.py test tests.chat.test_chat.ArchitectureDataTest
 | 改「怎么连我」的说明 | `a2a_protocol.build_connection_guide()`（`/a2a/guide` 与卡片 `documentationUrl` 同源） |
 | 验证外部能否连上 | `python -m agent_engine.a2a.client "现在几点了？"` |
 | 加一个 Skill | `skills/<目录>/SKILL.md`，无需改代码 |
-| 加一个本地 MCP 服务 | 在 `agent_engine/mcp/servers/` 新建模块，在 `mcp_servers/__init__.py` 登记 |
+| 加一个本地 MCP 服务 | 在 `agent_engine/mcp/servers/` 新建模块，在 `mcp/servers/__init__.py` 登记 |
 
 布局断点：`>1180px` 三栏；`900–1180px` 右栏收成抽屉；`<900px` 左栏也收成抽屉。
