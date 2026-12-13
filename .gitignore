@@ -33,3 +33,6 @@ logs/
 # ZCode 本地工具目录（会话状态等，机器各自生成）
 .zcode/
 .superpowers/
+
+# 隔离工作区（git worktree），各人本地生成
+.worktrees/
