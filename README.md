@@ -88,6 +88,7 @@ agent_engine/             # 智能体核心（不依赖 Django，可单独复用
 ├── config.py            # 读取 .env：BASE_URL / API_KEY / MODEL
 ├── paths.py             # PROJECT_ROOT：只定义路径、没有 import 副作用（独立的 MCP 进程也会导入它）
 └── architecture.py      # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
+chat/                     # Django 层（宿主）
 ├── views/              # 端点，按职责分模块；urls.py 经 __init__.py 的重新导出取视图函数
 │   ├── pages.py         #   页面：聊天首页 / MCP 管理页 / 架构图
 │   ├── sessions.py      #   会话与历史
@@ -696,7 +697,7 @@ MCP 配置里存的是**绝对路径**（`cwd` 与 `MCP_FS_ROOT` 这类 env）�
 看不出是「该重新同步了」。
 
 内置服务为此多了一列状态：**数据库里存的配置与内置定义对不上**时，卡片显示
-「配置已过期」和一个可点的「更新配置」按钮，点一下就把 `cwd` / `env` 覆盖成当前正确值。
+「配置已过期」和一个可点的「更新配置」按钮，点一下就把 `cwd` / `env` / 启动命令（`args`）覆盖成当前正确值——模块搬家后内置服务的启动命令变了，也是走这里更新。
 （早先这个按钮装完就永久禁用，仓库改名后没有任何入口能刷新，只能进编辑手填——
 而 env 出于安全考虑在页面上不回显，等于看不见。）
 
@@ -1063,7 +1064,7 @@ python manage.py test tests.chat.test_chat.ArchitectureDataTest
 | 改架构图样式 | `css/architecture.css` |
 | 加一套主题 | `app.css` 复制一组变量 + `index.html` 里加一张 `.theme-card` + `settings.js` 的 `THEMES` |
 | 改 A2A 协议行为 | `agent_engine/a2a/protocol.py`（数据结构 / 线格式）与 `chat/a2a_views.py`（端点） |
-| 改「怎么连我」的说明 | `a2a_protocol.build_connection_guide()`（`/a2a/guide` 与卡片 `documentationUrl` 同源） |
+| 改「怎么连我」的说明 | `build_connection_guide()`（`agent_engine/a2a/protocol.py`；`/a2a/guide` 与卡片 `documentationUrl` 同源） |
 | 验证外部能否连上 | `python -m agent_engine.a2a.client "现在几点了？"` |
 | 加一个 Skill | `skills/<目录>/SKILL.md`，无需改代码 |
 | 加一个本地 MCP 服务 | 在 `agent_engine/mcp/servers/` 新建模块，在 `mcp/servers/__init__.py` 登记 |

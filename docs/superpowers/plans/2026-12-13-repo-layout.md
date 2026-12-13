@@ -282,7 +282,7 @@ agent_engine/a2a_client.py    → agent_engine/a2a/client.py
 
 - [ ] **步骤 4：全仓库替换绝对路径**（范围：所有被跟踪的文件，`docs/` 下已有文档除外）
 
-按下表顺序做整词替换（先长后短；第 9 行必须排在第 8 行之后，否则会把 `agent_engine.tools.digest` 再改坏）：
+替换时把全部旧路径并成一个按长度降序的正则、一次扫描，每个旧路径只替换一次（分先后逐条替换的话，`agent_engine.tools` 那条会把刚替换出的 `agent_engine.tools.digest` 再改坏）：
 
 | # | 旧 | 新 |
 |---|----|----|

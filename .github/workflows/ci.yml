@@ -52,12 +52,12 @@ jobs:
       - name: MCP 服务端不依赖 Django
         run: python -c "import sys, agent_engine.mcp.server; assert 'django' not in sys.modules, 'MCP 服务端意外 import 了 Django'"
 
-      # SSE 传输要真起 HTTP 服务；这里只验证 ASGI 应用能构造出来，
-      # 真正的连接测试已经在上面的单元测试里跑过了
       # paths.py 专门用来放 PROJECT_ROOT，就是为了不让独立的 MCP 进程读到 .env 里的 API Key
       # （config.py 在 import 时读 .env）
       - name: MCP 服务端不读 .env
-        run: python -c "import sys, agent_engine.mcp.server; assert 'dotenv' not in sys.modules, 'MCP 服务端的导入链经过了 dotenv'"
+        run: python -c "import sys, agent_engine.mcp.server, agent_engine.mcp.servers.fs, agent_engine.mcp.servers.sqlite; assert 'dotenv' not in sys.modules, 'MCP 服务的导入链经过了 dotenv'"
 
+      # SSE 传输要真起 HTTP 服务；这里只验证 ASGI 应用能构造出来，
+      # 真正的连接测试已经在上面的单元测试里跑过了
       - name: SSE 应用可构造
         run: python -c "from agent_engine.mcp.server import build_asgi_app; app = build_asgi_app(); print('routes:', [r.path for r in app.routes])"

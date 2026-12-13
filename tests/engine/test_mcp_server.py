@@ -114,19 +114,23 @@ class NoDjangoDependencyTest(unittest.TestCase):
         config.py 在 import 时读 .env，所以项目根目录不能定义在那里
         （见 agent_engine/paths.py）。
         """
-        code = (
-            "import sys; import agent_engine.mcp.server; "
-            "assert 'dotenv' not in sys.modules, 'MCP 服务端 import 了 dotenv'; "
-            "print('ok')"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        # 对外服务端 + 两个内置服务子进程，三个入口都要钉住
+        for module in ("agent_engine.mcp.server", "agent_engine.mcp.servers.fs",
+                       "agent_engine.mcp.servers.sqlite"):
+            with self.subTest(module=module):
+                code = (
+                    f"import sys; import {module}; "
+                    "assert 'dotenv' not in sys.modules, 'MCP 服务 import 了 dotenv'; "
+                    "print('ok')"
+                )
+                proc = subprocess.run(
+                    [sys.executable, "-c", code],
+                    cwd=PROJECT_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":
