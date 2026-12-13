@@ -16,8 +16,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_engine.eval import dataset, runner
-from agent_engine.eval.dataset import Task
+from eval import dataset, runner
+from eval.dataset import Task
 
 
 def _task(**kwargs) -> Task:

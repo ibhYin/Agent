@@ -790,14 +790,14 @@ Base URL 不带 `/v1` 会自动补全。需注意：**模型必须支持 functio
 但 agent 的真实失败往往不在代码里，而在**模型行为**上——选错工具、漏调工具、
 把两步合成一步、或者该承认做不到时硬编一个数字。这类问题单元测试永远抓不到。
 
-`agent_engine/eval/` 补的就是这一层：一组**能被机器判定**的任务，跑完给分。
+`eval/` 补的就是这一层：一组**能被机器判定**的任务，跑完给分。
 
 ```bash
-python -m agent_engine.eval --check          # 只体检题库，不花 token
-python -m agent_engine.eval                  # 跑全套，落盘报告
-python -m agent_engine.eval --limit 5        # 只跑前 5 题
-python -m agent_engine.eval --only t01,h06   # 只跑指定题
-python -m agent_engine.eval compare A.json B.json   # 对比两份报告
+python -m eval --check          # 只体检题库，不花 token
+python -m eval                  # 跑全套，落盘报告
+python -m eval --limit 5        # 只跑前 5 题
+python -m eval --only t01,h06   # 只跑指定题
+python -m eval compare A.json B.json   # 对比两份报告
 ```
 
 **先 `--check` 再跑**：题库本身有坏题时分数全是噪音，`--check` 会拦下来。
@@ -859,7 +859,7 @@ python -m agent_engine.eval compare A.json B.json   # 对比两份报告
 对比两份报告：
 
 ```bash
-python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新版>.json
+python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 ```
 
 ## 断点续跑：任务持久化与恢复

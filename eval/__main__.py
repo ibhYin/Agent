@@ -1,10 +1,10 @@
 """评测命令入口。
 
-    python -m agent_engine.eval                 # 跑全套，落盘报告
-    python -m agent_engine.eval --check         # 只体检题库，不跑模型
-    python -m agent_engine.eval --limit 3       # 只跑前 3 题
-    python -m agent_engine.eval --only t01,t07  # 只跑指定题
-    python -m agent_engine.eval.compare A B     # 对比两份报告（见 compare.py）
+    python -m eval                 # 跑全套，落盘报告
+    python -m eval --check         # 只体检题库，不跑模型
+    python -m eval --limit 3       # 只跑前 3 题
+    python -m eval --only t01,t07  # 只跑指定题
+    python -m eval.compare A B     # 对比两份报告（见 compare.py）
 """
 import argparse
 import sys
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         from .compare import main as compare_main
         return compare_main(argv[1:])
 
-    parser = argparse.ArgumentParser(prog="python -m agent_engine.eval")
+    parser = argparse.ArgumentParser(prog="python -m eval")
     parser.add_argument("--check", action="store_true", help="只体检题库")
     parser.add_argument("--limit", type=int, default=None, help="只跑前 N 题")
     parser.add_argument("--only", default=None, help="只跑指定题，逗号分隔")

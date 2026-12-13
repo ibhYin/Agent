@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_PATH = Path(__file__).resolve().parent.parent.parent / "eval" / "tasks.json"
+DEFAULT_PATH = Path(__file__).resolve().parent / "tasks.json"
 
 
 @dataclass

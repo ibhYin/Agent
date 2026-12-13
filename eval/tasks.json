@@ -13,7 +13,7 @@
     "放进来会让分数依赖环境，无法复现。",
     "",
     "difficulty：1 单工具直达 / 2 多步或参数推理 / 3 跨工具串联、易选错",
-    "改题后必须跑：python -m agent_engine.eval --check"
+    "改题后必须跑：python -m eval --check"
   ],
   "version": 1,
   "tasks": [

@@ -20,12 +20,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .. import config
-from ..graph.react import run_agent
-from ..tools.registry import WORKSPACE
+from agent_engine import config
+from agent_engine.graph.react import run_agent
+from agent_engine.tools.registry import WORKSPACE
 from . import dataset
 
-REPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "eval" / "reports"
+REPORTS_DIR = Path(__file__).resolve().parent / "reports"
 
 # 每题的固定夹具：文件名与内容都写死，评测才能复现。
 # notes.txt 里的 42 是 t17 的输入（42*2=84），写清楚便于对照。
