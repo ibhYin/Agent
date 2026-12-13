@@ -1,5 +1,8 @@
-django>=5.2
-openai
+# 版本区间写死上下限：CI 和本地必须装到同一条大版本上。
+# 之前这里只写 `openai`，结果 CI 装到 3.x（依赖 httpx2）、本机 conda 里是 2.x
+# （依赖 httpx），测试里写死 `import httpx` 只在本地能过，CI 红了一次。
+django>=5.2,<7
+openai>=3,<4
 python-dotenv
 cryptography
 # MCP 服务端/客户端都用官方 SDK（2.x：FastMCP 已改名 MCPServer，low-level Server 改为构造器回调）

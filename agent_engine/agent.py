@@ -575,20 +575,27 @@ def _sanitize_for_llm(message: dict) -> dict:
 def _http_module():
     """返回 openai 这个版本真正依赖的 HTTP 模块（httpx 或 httpx2）。
 
-    openai 2.x 依赖 httpx，3.x 依赖 httpx2，两者互不兼容（传错直接 TypeError）。
-    本机两种情况都可能出现：conda 里是 2.x，干净 venv 里装到的是 3.x。
-    所以先读 openai 自己声明的依赖（importlib.metadata），再决定 import 哪个，
-    而不是"先试 httpx2 再回退"——因为 httpx2 也可能作为别家依赖装进来
+    openai 2.x 依赖 httpx，3.x 依赖 httpx2。本机两种情况都可能出现：
+    conda 里是 2.x，干净 venv 里装到的是 3.x。所以读 openai 自己声明的依赖
+    来决定，而不是"先试 httpx2 再回退"——httpx2 也可能作为别家依赖装进来
     （本项目里 mcp 就带它），顺序猜错就会拿到不匹配的那个。
 
+    判断只认**核心依赖**，要先把带 `extra == "..."` 的条目剔掉：openai 从
+    2.x 某个版本起把 httpx2 挂成了可选 extra（`httpx2; extra == "httpx2"`），
+    对 requirements 做子串匹配会误判成"3.x 才有的依赖"，在只装了 httpx 的
+    2.x 环境里去找 httpx2，直接 ModuleNotFoundError。
+
     单独抽出来是为了让测试也能拿到同一个模块：构造 APIConnectionError 要传
-    它自己的 Request 类型，测试里写死 `import httpx` 在 3.x 环境会直接
+    它自己的 Request 类型，测试里写死 `import httpx` 在 3.x 环境会同样
     ModuleNotFoundError（CI 就挂在这上面）。
     """
     import importlib.metadata as metadata
 
-    requires = " ".join(metadata.requires("openai") or [])
-    if "httpx2" in requires:
+    core = [r for r in (metadata.requires("openai") or []) if "extra ==" not in r]
+    # 3.x 的核心依赖里有 httpx2；2.x 只有 httpx，httpx2 至多是可选 extra
+    prefers_httpx2 = any(r.split(";")[0].strip().startswith("httpx2") for r in core)
+
+    if prefers_httpx2:
         import httpx2 as _http
     else:
         import httpx as _http

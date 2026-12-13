@@ -547,6 +547,24 @@ class RetryTest(unittest.TestCase):
         source = inspect.getsource(agent_mod._make_client)
         self.assertIn("max_retries=0", source)
 
+    def test_http_module_matches_the_installed_openai(self):
+        """选 HTTP 模块必须跟着 openai 的核心依赖走，不能被可选 extra 带偏。
+
+        openai 3.x 核心依赖 httpx2，2.x 核心依赖 httpx，但 2.x 后期把
+        `httpx2; extra == "httpx2"` 也写进了元数据。若对 requirements 做子串
+        匹配，2.x 环境会误判成需要 httpx2——而那里根本没装，直接
+        ModuleNotFoundError。CI 与开发机版本不同时这条最容易踩中。
+        """
+        import importlib.metadata as metadata
+
+        core = [r for r in (metadata.requires("openai") or []) if "extra ==" not in r]
+        uses_httpx2 = any(r.split(";")[0].strip().startswith("httpx2") for r in core)
+
+        chosen = agent_mod._http_module()
+        self.assertEqual(chosen.__name__, "httpx2" if uses_httpx2 else "httpx")
+        # 选出来的模块必须真的能构造客户端，光名字对不算数
+        self.assertTrue(callable(getattr(chosen, "Client", None)))
+
 
 class CancelTest(unittest.TestCase):
     """取消：在最近的边界退出，且不留下残缺的历史。"""

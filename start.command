@@ -12,17 +12,21 @@ echo "  智能体 MVP 启动中..."
 echo "=============================================="
 
 # ---------- 1. 激活 conda 环境 ----------
+# 用 agent 而不是 langchain：本项目不 import langchain，而 langchain 环境里的
+# langchain-openai 钉死 openai<3.0.0，与本项目要求的 openai 3.x 冲突——
+# 在那个环境里 pip install -r requirements.txt 会把 openai 强升到 3.x，
+# 反过来弄坏 langchain 环境。两边需求互斥，就别共用同一个环境。
 if [ -f /opt/anaconda3/etc/profile.d/conda.sh ]; then
     source /opt/anaconda3/etc/profile.d/conda.sh
-    conda activate langchain 2>/dev/null
+    conda activate agent 2>/dev/null
 fi
-if [ "$CONDA_DEFAULT_ENV" != "langchain" ]; then
-    echo "[错误] 无法激活 conda 环境 langchain"
-    echo "      请确认已安装 Anaconda 且存在该环境：conda create -n langchain python=3.10"
+if [ "$CONDA_DEFAULT_ENV" != "agent" ]; then
+    echo "[错误] 无法激活 conda 环境 agent"
+    echo "      请确认已安装 Anaconda 且存在该环境：conda create -n agent python=3.13"
     read "?按回车键退出..."
     exit 1
 fi
-echo "[1/3] conda 环境 langchain 已激活"
+echo "[1/3] conda 环境 agent 已激活"
 
 # ---------- 2. 依赖检查 + 数据库初始化 ----------
 pip install -q -r requirements.txt
