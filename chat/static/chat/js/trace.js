@@ -18,6 +18,12 @@ const trace = (() => {
 
   const toolSteps = new Map(); // tool_call_id -> step 对象
 
+  // 规划模式：当前这一轮的计划块（步骤清单 + 每一步的工具归到各自名下）
+  let planBlock = null;
+  const PLAN_MARKS = { pending: "○", running: "◌", done: "✓", blocked: "✕", skipped: "–" };
+  const PLAN_LABELS = { pending: "待执行", running: "进行中", done: "完成",
+                        blocked: "走不通", skipped: "已跳过" };
+
   // ---------- 小工具 ----------
 
   function fmtDuration(ms) {
@@ -129,6 +135,7 @@ const trace = (() => {
 
   function startTurn(prompt, { historical = false } = {}) {
     showEmpty(false);
+    planBlock = null;
     current = createTurn(prompt);
     lastDuration = null;
     updateStats();
@@ -146,11 +153,62 @@ const trace = (() => {
     return current;
   }
 
-  function addTool({ id, name, args, source }) {
+  // ---------- 计划（规划模式）----------
+
+  /** 右栏顶部的计划块：列出各步骤与状态；同一步骤的工具调用归到它名下。 */
+  function showPlan(plan) {
+    if (!current) startTurn("");
+    if (!planBlock) {
+      const root = ui.el("div", "plan-block");
+      const head = ui.el("div", "plan-block-head");
+      head.appendChild(ui.el("span", "plan-block-title", "计划"));
+      head.appendChild(ui.el("span", "plan-block-count", ""));
+      root.appendChild(head);
+      current.steps.appendChild(root);
+      planBlock = { root, rows: new Map(), groups: new Map() };
+    }
+    planBlock.root.querySelector(".plan-block-count").textContent =
+      `${plan.steps.length} 步${plan.replans ? ` · 调整 ${plan.replans} 次` : ""}`;
+    for (const step of plan.steps) {
+      let row = planBlock.rows.get(step.id);
+      if (!row) {
+        row = ui.el("div", "plan-group");
+        const title = ui.el("div", "plan-group-head");
+        title.appendChild(ui.el("span", "plan-mark", "○"));
+        title.appendChild(ui.el("span", "plan-group-id", step.id));
+        title.appendChild(ui.el("span", "plan-group-title", step.title));
+        title.appendChild(ui.el("span", "plan-group-state", ""));
+        const groupBody = ui.el("div", "plan-group-body");
+        row.append(title, groupBody);
+        planBlock.root.appendChild(row);
+        planBlock.rows.set(step.id, row);
+        planBlock.groups.set(step.id, groupBody);
+      }
+      row.className = `plan-group ${step.status}`;
+      row.querySelector(".plan-mark").textContent = PLAN_MARKS[step.status] || "○";
+      row.querySelector(".plan-group-title").textContent = step.title;
+      row.querySelector(".plan-group-state").textContent = PLAN_LABELS[step.status] || "";
+    }
+    scrollBottom();
+  }
+
+  // 带步骤标识的条目归到那一步名下；没有计划块就照常排在本轮里
+  function containerFor(stepId) {
+    if (!stepId || !planBlock) return current.steps;
+    let group = planBlock.groups.get(stepId);
+    if (!group) {
+      group = ui.el("div", "plan-group-body");
+      planBlock.groups.set(stepId, group);
+      planBlock.root.appendChild(group);
+    }
+    return group;
+  }
+
+  function addTool({ id, name, args, source, stepId }) {
     if (!current) startTurn("");
 
     const step = createStep({ id, name, args, source });
-    current.steps.appendChild(step.root);
+    containerFor(stepId).appendChild(step.root);
 
     current.tools += 1;
     totalTools += 1;
@@ -166,7 +224,7 @@ const trace = (() => {
     return step;
   }
 
-  function addApproval({ id, name, args, token, onDecide }) {
+  function addApproval({ id, name, args, token, onDecide, stepId }) {
     // 确认卡片：右栏提示"这个工具要执行了，等用户点头"。
     // 批准后走 tool_start -> tool_result 正常流程（由 finishApproval 解锁）。
     if (!current) startTurn("");
@@ -206,7 +264,7 @@ const trace = (() => {
     noBtn.addEventListener("click", () => { if (onDecide) onDecide(false); });
 
     root.append(head, bodyEl);
-    current.steps.appendChild(root);
+    containerFor(stepId).appendChild(root);
 
     if (id) toolSteps.set(id, { root, time, bodyEl, startedAt: performance.now(), isMcp: false, approval: true });
     scrollBottom();
@@ -233,7 +291,7 @@ const trace = (() => {
     scrollBottom();
   }
 
-  function addThought(text, { historical = false, synthetic = false } = {}) {
+  function addThought(text, { historical = false, synthetic = false, stepId } = {}) {
     // 思考块：插在工具步骤之前，展示模型"为什么调这个工具"。
     // 默认折叠，避免右栏被思考文字刷屏；用户点开才看。
     //
@@ -262,7 +320,7 @@ const trace = (() => {
     root.append(head, body);
     head.addEventListener("click", () => root.classList.toggle("open"));
 
-    current.steps.appendChild(root);
+    containerFor(stepId).appendChild(root);
     scrollBottom();
   }
 
@@ -357,6 +415,7 @@ const trace = (() => {
 
   function reset() {
     toolSteps.clear();
+    planBlock = null;
     turnIndex = 0;
     current = null;
     totalTools = 0;
@@ -388,6 +447,7 @@ const trace = (() => {
       if (m.role === "user") {
         finalizeHistoricalTurn();  // 上一轮到此为止
         startTurn(m.content || "", { historical: true });
+        if (m.plan) replayPlan(m.plan);
       } else if (m.role === "assistant") {
         // 思考：历史消息里存了 reasoning 私有字段
         if (m.reasoning) {
@@ -414,9 +474,25 @@ const trace = (() => {
     if (turnIndex) scrollBottom();
   }
 
+  /** 历史里的计划：清单 + 每一步留下的工具痕迹（没有耗时，只显示结构）。 */
+  function replayPlan(plan) {
+    showPlan(plan);
+    let n = 0;
+    for (const step of plan.steps || []) {
+      for (const entry of step.trace || []) {
+        n += 1;
+        const id = `hist-plan-${turnIndex}-${n}`;
+        addTool({ id, name: entry.name || "unknown", args: entry.args || "{}",
+                  source: String(entry.name || "").includes("__") ? "mcp" : "local",
+                  stepId: step.id });
+        finishTool(id, entry.result, { historical: true });
+      }
+    }
+  }
+
   function init() {
     updateStats();
   }
 
-  return { init, startTurn, addTool, addThought, addNote, addApproval, finishApproval, finishTool, addError, endTurn, reset, renderHistory };
+  return { init, startTurn, addTool, addThought, addNote, addApproval, finishApproval, finishTool, addError, endTurn, reset, renderHistory, showPlan };
 })();

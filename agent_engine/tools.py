@@ -47,7 +47,7 @@ def requires_confirmation(name: str, registry: dict | None = None) -> bool:
     """查询一个工具是否需要用户确认。MCP 远程工具在 agent.py 里单独判断。"""
     registry = TOOL_REGISTRY if registry is None else registry
     entry = registry.get(name)
-    return bool(entry[1]["requires_confirmation"]) if entry else False
+    return bool((entry[1] or {}).get("requires_confirmation")) if entry else False
 
 
 def _func_of(entry) -> callable:

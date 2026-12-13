@@ -10,6 +10,8 @@ const chat = (() => {
   let currentBubble = null;
   // 该会话待恢复的断点 run_id（/chat/runs/pending 查到的）；null = 没有断点
   let pendingRunId = null;
+  // 会话的规划模式：auto（模型判断要不要拆步骤）| plan（每次都先规划）| off（普通循环）
+  let orchestration = "auto";
 
   // ---------- 头部与状态 ----------
 
@@ -64,6 +66,8 @@ const chat = (() => {
       const data = await api.history(id);
       renderHistory(data.messages || []);
       trace.renderHistory(data.messages || []);
+      orchestration = data.orchestration || "auto";
+      syncOrchestrationSelect();
       setStatus("就绪");
     } catch (e) {
       ui.addError("无法加载历史记录：" + e.message);
@@ -88,9 +92,11 @@ const chat = (() => {
       const data = await api.pendingRun(sessionId);
       if (data.run) {
         pendingRunId = data.run.run_id;
-        btn.querySelector("span").textContent = data.run.state === "awaiting_input"
-          ? "继续执行：有等待确认的任务"
-          : "继续执行上次中断的任务";
+        btn.querySelector("span").textContent = data.run.awaiting_plan
+          ? "有一份计划等你确认"
+          : data.run.state === "awaiting_input"
+            ? "继续执行：有等待确认的任务"
+            : "继续执行上次中断的任务";
         btn.hidden = false;
       }
     } catch (_) { /* 后端没有这个端点或查询失败：不显示按钮 */ }
@@ -102,6 +108,7 @@ const chat = (() => {
     setStatus("恢复执行…", "busy");
     currentBubble = null;
     trace.startTurn("（继续上次中断的任务）");
+    planCard.beginTurn();
     controller = new AbortController();
 
     try {
@@ -134,6 +141,8 @@ const chat = (() => {
     for (const m of messages) {
       if (m.role === "user") {
         ui.addUser(m.content || "");
+        // 这一轮走过规划：计划卡片排在提问和回答之间
+        if (m.plan && m.plan.steps && m.plan.steps.length) planCard.show(m.plan);
       } else if (m.role === "assistant" && m.content) {
         ui.setRich(ui.addAssistant(), m.content);
       }
@@ -158,6 +167,21 @@ const chat = (() => {
         setStatus(`${event.message}，${event.delay} 秒后重试（${event.attempt}/${event.max}）`, "busy");
         break;
 
+      case "plan":
+        // 规划模式：模型的步骤清单。待确认时卡片可编辑，执行中逐步打勾。
+        ui.setTyping(currentBubble, false);
+        currentBubble = null;
+        trace.showPlan(event.plan);
+        planCard.handle(event, confirmPlan);
+        if (event.plan.phase === "confirm") {
+          setStatus("计划等你确认", "");
+        } else if (event.reason === "replan") {
+          setStatus("执行中发现问题，计划已调整，继续执行…", "busy");
+        } else {
+          setStatus("按计划执行…", "busy");
+        }
+        break;
+
       case "tool_start":
         ui.setTyping(currentBubble, false);
         currentBubble = null;
@@ -166,6 +190,7 @@ const chat = (() => {
           name: event.name,
           args: event.args,
           source: event.source,
+          stepId: event.step_id,
         });
         setStatus(`调用 ${event.name}…`, "busy");
         break;
@@ -186,7 +211,7 @@ const chat = (() => {
             currentBubble = null;
           }
         }
-        trace.addThought(event.content, { synthetic: !!event.synthetic });
+        trace.addThought(event.content, { synthetic: !!event.synthetic, stepId: event.step_id });
         break;
 
       case "compaction":
@@ -209,6 +234,7 @@ const chat = (() => {
           args: event.args,
           token: event.approval_token,
           onDecide: (approved) => decideApproval(event, approved),
+          stepId: event.step_id,
         });
         setStatus(`等待确认：${event.name}`, "busy");
         break;
@@ -217,6 +243,12 @@ const chat = (() => {
         // 用户已决策（也可能在另一端点过）：把卡片收尾、更新状态
         trace.finishApproval(event.id, event.approved);
         setStatus(event.approved ? "已批准，执行工具…" : "已拒绝", "busy");
+        break;
+
+      case "paused":
+        // 运行挂起等用户表态（比如确认计划）：这一轮的计时到此为止，
+        // 续跑时会另起一轮
+        trace.endTurn("ok");
         break;
 
       case "tool_result":
@@ -256,10 +288,13 @@ const chat = (() => {
     const text = input.value.trim();
     if (!text || busy) return;
 
+    // 模式先记下来：新建会话会重新加载会话信息，把下拉框同步成服务器上的值
+    const mode = orchestration;
     if (!sessionId) {
       await sessions.newSession();
       if (!sessionId) return;
     }
+    if (orchestration !== mode) setOrchestration(mode);
 
     input.value = "";
     autoGrow(input);
@@ -268,6 +303,7 @@ const chat = (() => {
     setStatus("正在生成…", "busy");
     currentBubble = null;
     trace.startTurn(text);
+    planCard.beginTurn();
     // 新的一轮开始：旧断点不再是会话最新的动静，按钮立即收起
     pendingRunId = null;
     document.getElementById("resume-run").hidden = true;
@@ -278,6 +314,7 @@ const chat = (() => {
       await api.streamChat({
         sessionId,
         message: text,
+        orchestration,
         onEvent: handleEvent,
         signal: controller.signal,
       });
@@ -304,6 +341,59 @@ const chat = (() => {
 
   function stop() {
     if (controller) controller.abort();
+  }
+
+  // ---------- 规划模式 ----------
+
+  // 计划卡片上的「同意执行 / 不按计划」：带着（改过的）步骤续跑这次运行
+  async function confirmPlan({ runId, approved, steps }) {
+    if (busy) return;
+    if (!runId) {
+      ui.toast("这次运行已经结束，无法确认计划", "err");
+      return;
+    }
+    setBusy(true);
+    setStatus(approved ? "按计划执行…" : "不按计划，直接回答…", "busy");
+    // 右栏另起一轮（上一轮在 paused 时已收尾）；中栏的计划卡片接着用同一张
+    trace.startTurn("（确认计划，继续执行）");
+    controller = new AbortController();
+    // 确认即续跑：断点按钮收起
+    pendingRunId = null;
+    document.getElementById("resume-run").hidden = true;
+
+    try {
+      await api.confirmPlan({
+        runId, approved, steps,
+        onEvent: handleEvent,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (e.name === "AbortError") {
+        trace.endTurn("stopped");
+        setStatus("已停止");
+      } else {
+        ui.addError("确认计划失败：" + e.message);
+        trace.addError("确认计划失败：" + e.message);
+        trace.endTurn("error");
+        setStatus("确认失败", "error");
+      }
+    } finally {
+      ui.setTyping(currentBubble, false);
+      setBusy(false);
+      controller = null;
+      sessions.refresh().catch(() => {});
+      await refreshResumeButton();
+    }
+  }
+
+  function syncOrchestrationSelect() {
+    const select = document.getElementById("orchestration");
+    if (select && select.value !== orchestration) select.value = orchestration;
+  }
+
+  function setOrchestration(mode) {
+    orchestration = mode;
+    syncOrchestrationSelect();
   }
 
   async function decideApproval(event, approved) {
@@ -342,6 +432,18 @@ const chat = (() => {
     document.getElementById("sidebar-toggle").addEventListener("click", () => ui.openPanel("sidebar"));
     document.getElementById("trace-toggle").addEventListener("click", () => ui.openPanel("trace"));
     document.getElementById("trace-close").addEventListener("click", ui.closeDrawers);
+
+    // 规划模式下拉框：改了就存回会话，下一轮消息按新模式走
+    document.getElementById("orchestration").addEventListener("change", (e) => {
+      const mode = e.target.value;
+      setOrchestration(mode);
+      if (sessionId) {
+        api.setOrchestration(sessionId, mode).catch((err) => {
+          ui.toast("模式没能保存：" + err.message, "err");
+        });
+      }
+    });
+    syncOrchestrationSelect();
 
     document.getElementById("model-chip").addEventListener("click", () => settings.open("llm"));
     document.getElementById("banner-settings").addEventListener("click", () => settings.open("llm"));

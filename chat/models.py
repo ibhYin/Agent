@@ -25,6 +25,11 @@ class ChatSession(models.Model):
 
     session_id = models.CharField(max_length=64, unique=True, db_index=True)
     title = models.CharField(max_length=80, blank=True)
+    # 规划模式（plan-and-execute，见 agent_engine/planner.py）：
+    # auto = 模型自己判断要不要拆步骤（默认）；plan = 每次都先规划；off = 普通循环
+    ORCHESTRATION_CHOICES = [("auto", "自动"), ("plan", "规划"), ("off", "普通")]
+    orchestration = models.CharField(max_length=8, choices=ORCHESTRATION_CHOICES,
+                                     default="auto")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

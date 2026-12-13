@@ -27,6 +27,7 @@ from chat.apps import sweep_stale_runs
 from chat.models import AgentRun, ChatMessage
 
 from .tests_a2a import FAKE_LLM_CONFIG, _Chunk, _Delta, _ToolCall, _user_msg, fake_openai
+from .tests_plan import plain_planner
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +38,8 @@ class ChatRunLifecycleTest(TestCase):
     """chat_stream 要把"这次运行"记进 AgentRun：游标与终态。"""
 
     def _post_stream(self, events):
-        with patch("chat.views.run_agent") as fake_agent, patch("chat.views.MCPHub"):
+        with patch("chat.views.run_agent") as fake_agent, \
+                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
             fake_agent.return_value = iter(events)
             resp = self.client.post(
                 "/chat/stream",
@@ -109,6 +111,7 @@ class ChatRunLifecycleTest(TestCase):
                 super().__init__(streaming_content, *args, **kwargs)
 
         with patch("chat.views.run_agent", spying_agent), \
+                patch("chat.views.run_planned", plain_planner), \
                 patch("chat.views.MCPHub"), \
                 patch("chat.views.StreamingHttpResponse", Capture):
             from chat import views
@@ -189,7 +192,8 @@ class ResumeEndpointTest(TestCase):
             captured["messages"] = messages
             yield {"type": "done", "content": "续上了"}
 
-        with patch("chat.views.run_agent", stub_agent), patch("chat.views.MCPHub"):
+        with patch("chat.views.run_agent", stub_agent), \
+                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
             resp = self._resume()
             b"".join(resp.streaming_content)
 
@@ -209,7 +213,8 @@ class ResumeEndpointTest(TestCase):
             self.assertIsNone(kwargs.get("resume"))
             yield {"type": "done", "content": "ok"}
 
-        with patch("chat.views.run_agent", stub_agent), patch("chat.views.MCPHub"):
+        with patch("chat.views.run_agent", stub_agent), \
+                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
             b"".join(self._resume().streaming_content)
         self.assertEqual(AgentRun.objects.get(run_id="r1").state, "completed")
 

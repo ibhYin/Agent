@@ -6,6 +6,7 @@
 
 - 界面：**三段式工作台**（左栏会话 / 中栏对话 / 右栏执行过程），**四套主题**可换，窄屏自动折叠为抽屉
 - 循环：**ReAct**（Thought / Action / Observation），模型调工具前的思考在右栏独立展示
+- 规划模式：**plan-and-execute**，复杂任务先拆成步骤清单、你确认（可改步骤）后并行执行，执行中发现走不通会自动重新规划；输入框上方可切「自动 / 总是规划 / 关」
 - 后端：Django 5 + 原生 HTML/JS 前端（无前端框架，静态资源按职责拆分模块）
 - LLM：OpenAI 兼容协议，**任意第三方服务**（DeepSeek / Kimi / 通义千问 / 硅基流动 / vLLM / Ollama…），在页面【设置】里即可切换（.env 仅作可选兜底）
 - 工具：设置面板实时查看可用工具列表（@tool 注册后自动出现）
@@ -21,20 +22,20 @@
 
 ## 环境要求
 
-- Python 3.12+（推荐 conda 环境 `py313`；Django 6 要求 3.12+）
+- Python 3.12+（推荐 conda 环境 `agent`；Django 6 要求 3.12+）
 - 现代浏览器
 - 自备任意 OpenAI 兼容协议的 LLM API（地址 / Key / 模型名）
 
 ## 快速开始
 
 ```bash
-conda activate py313
+conda activate agent
 pip install -r requirements.txt          # django / openai / python-dotenv / cryptography
 python manage.py migrate                 # 初始化 sqlite 数据库（首次）
 python manage.py runserver               # 打开 http://127.0.0.1:8000
 ```
 
-也可以直接双击 `start.command` 一键启动：自动激活 conda `py313` 环境、检查依赖、初始化数据库并打开浏览器，全程无需命令行操作。
+也可以直接双击 `start.command` 一键启动：自动激活 conda `agent` 环境、检查依赖、初始化数据库并打开浏览器，全程无需命令行操作。
 
 > **为什么不用 `langchain` 环境**：本项目不 import langchain，而 `langchain-openai`
 > 钉死了 `openai<3.0.0`，与 `requirements.txt` 里的 `openai>=3,<4` 冲突。
@@ -68,6 +69,7 @@ agent_engine/          # 智能体核心（不依赖 Django，可单独复用）
 ├── compaction.py      # 把最老的一段压成摘要（模型写 + 规则兜底）
 ├── approvals.py       # 高风险工具的用户确认协调（token 发放 / 等待决策 / 超时）
 ├── checkpoint.py      # 断点续跑的检查点结构与校验（纯 Python，引擎与宿主共用）
+├── planner.py         # 规划模式（plan-and-execute）：拆步骤 -> 确认 -> 并行执行 -> 重规划 -> 汇总
 ├── tool_digest.py     # 远程工具清单指纹（防 rug pull：描述变了要重新确认）
 ├── mcp_server.py      # 对外提供工具：MCP 服务端（stdio + SSE，可复用给本地服务）
 ├── mcp_client.py      # 调用外部工具：MCP 客户端（同步/异步桥接，连接常驻）
@@ -104,6 +106,7 @@ chat/                  # Django 层
         ├── api.js     #   后端接口封装，加接口只改这里
         ├── ui.js      #   DOM 渲染（消息气泡、轻量 Markdown、服务卡片、抽屉）
         ├── trace.js   #   右栏执行过程：实时时间线 + 历史回放 + 统计
+        ├── plan.js    #   中栏计划卡片：步骤清单 + 待确认时编辑
         ├── sessions.js#   左栏会话列表：切换 / 新建 / 重命名 / 删除
         ├── chat.js    #   中栏对话：SSE 事件 -> 文本与过程
         ├── mcp.js     #   MCP 管理页交互
@@ -214,7 +217,10 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 - `approval_required`：模型要调用需确认的工具，后端暂停等待。右栏出现确认卡片，
   用户点同意后走正常的 `tool_start` 流程；拒绝则标红收尾。
 - `checkpoint`：一轮迭代边界的检查点（当前轮次、累计 token、等待审批的工具调用），宿主落库用于断点续跑，前端忽略。
-- `paused`：任务暂停在等审批决策，载荷即检查点；仅 A2A 路径（`pause_on_approval`）出现。
+- `paused`：任务暂停在等决策，载荷即检查点。两种来源：A2A 任务等审批决策（`pause_on_approval`），
+  以及规划模式的第一份计划等用户确认。
+- `plan`：规划模式的步骤清单（含每步状态与 `run_id`）。`reason` 说明为什么发：`initial` 首份计划、
+  `step_update` 一批步骤跑完、`replan` 重新规划、`direct` 用户选择不按计划执行。
 
 ### 临时性失败的重试
 
@@ -248,6 +254,58 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
    assistant 消息，**下一轮请求会被接口直接拒绝（400）**。
 
 正在执行的工具不会被强杀：取消在工具之间的边界生效。
+
+## 规划模式（plan-and-execute）
+
+普通循环是"想一步、做一步"。任务一复杂，模型容易做着做着忘了目标、漏掉步骤。规划模式把"想"和"做"分开：
+**先出一份步骤清单，再照着清单执行，执行中发现问题回头重新规划**（`agent_engine/planner.py`）。
+
+```
+用户消息
+  │ 自动档：先问一次模型"要不要拆" ──不要──▶ 走普通循环（原行为）
+  ▼
+规划调用（不带工具）→ 步骤清单
+  ▼
+中栏出计划卡片，运行挂起   ← 你可以改标题 / 说明、增删步骤，然后「同意执行」或「不按计划，直接回答」
+  ▼ 同意
+就绪的步骤（互不依赖的最多 3 个）同时开跑，各是一个独立上下文的普通循环
+  │  这一步做完了            → 打勾，依赖它的步骤接着跑
+  │  走不通 / 与计划有出入 / 有更省事的路 → 打断同批步骤，重新规划（最多 3 次），自动继续
+  ▼
+全部完成 → 汇总成最终回答
+```
+
+三档模式在输入框上方切换，按会话保存：**自动**（默认，模型自己判断要不要拆分，判断错了你可以手动切）/
+**总是规划** / **关**。
+
+几条设计上的硬规矩：
+
+- **规划者不碰工具。** 判断、规划、重规划、汇总都是不带工具的纯文本调用；所有执行都走 `run_agent`，
+  所以 MCP 工具确认、写文件确认原样生效，规划器绕不过去。
+- **每个步骤是独立上下文。** 执行者只看"原始请求 + 整份计划 + 本步骤说明 + 前置步骤的结果摘要"，
+  它的消息不进主对话历史——两个步骤的消息交错落库会让 `tool_calls` 与结果错位，下次请求被接口拒绝。
+  主对话历史里只有你的提问和最终回答；计划与各步结果另存在 `AgentRun.checkpoint.plan`。
+- **步骤怎么收尾由执行者自己说。** 每个执行者多一个 `finish_step` 工具，状态三选一：
+  `done`（完成）/ `blocked`（走不通）/ `replan`（与计划有出入，或发现了更好的做法，要写理由）。
+  后两种触发重规划；一个步骤用完 10 轮迭代还没收尾，也按走不通处理。
+- **"算不算完成"只认执行记录。** 重规划时，重规划器把没做过的步骤标成 done 不作数，照样要去执行。
+
+上限：每份计划最多 8 步、同时最多 3 步、重规划最多 3 次；超过就停下，并在报错里列出已完成的步骤。
+
+刷新页面后计划卡片和右栏里每一步的工具痕迹仍在（`GET /chat/history` 把计划附在对应的用户消息上）。
+执行中途点【停止】再点【继续执行】，会从没做完的步骤接着跑；中断时正在跑的那一步**从头重来**，
+它已经产生的副作用（比如写过的文件）可能重复一次，卡片上会标"中断后重跑"。
+
+确认时改步骤的注意点：可以改标题、改说明、增删步骤；**步骤之间的依赖关系沿用原计划**（被删掉的步骤上的依赖会自动去掉）。
+提交前会校验：每步要有标题、依赖只能指向排在前面的步骤、不超过 8 步，不合法直接拒绝。
+
+本版**不支持 A2A**（A2A 任务仍走普通循环）。
+
+### 相关接口
+
+- `POST /chat/orchestration` `{"session_id", "mode": "auto"|"plan"|"off"}`：设置会话的规划模式
+- `POST /chat/stream` 请求体可带 `orchestration`，随消息一起切换并存回会话
+- `POST /chat/runs/plan-confirm` `{"run_id", "approved", "steps"?}`：对一份待确认的计划表态，返回 SSE
 
 ## 工具怎么自动变成 LLM 认识的格式？
 
@@ -296,7 +354,7 @@ python -m agent_engine.mcp_server        # stdio 传输，由 MCP 客户端拉�
 {
   "mcpServers": {
     "agent-ybh": {
-      "command": "/opt/anaconda3/envs/py313/bin/python",
+      "command": "/opt/anaconda3/envs/agent/bin/python",
       "args": ["-m", "agent_engine.mcp_server"],
       "env": { "PYTHONPATH": "/Volumes/xiaoPai/Documents/agent+askdb/glassbox" }
     }
@@ -815,6 +873,7 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
   - `iteration`：迭代轮次。恢复后从上次轮次继续数，10 轮预算**不重置**
   - `usage`：累计 token，恢复后接着加，成本统计不重不漏
   - `awaiting`：暂停在等审批的那次工具调用（A2A 的 INPUT_REQUIRED）
+  - `plan`：规划模式的计划与各步进度（检查点结构 v2 新增；v1 的旧检查点照常恢复，按"没有计划"处理）
 - **A2A 任务本体**：状态 / history / artifacts / 检查点写穿落库（`TaskStore(persist=...)`），重启后 `GetTask` / `ListTasks` 仍能查到
 
 半截流式文本**故意不存**：那一轮还没执行任何工具（无副作用），恢复时作废重跑本轮调用即可——OpenAI 格式没法从半截 assistant 消息续生成。"未完成工具批次"也不进检查点：最后一条 assistant 消息的 `tool_calls` 里哪些还没结果，从落库消息里就能推导，存一份反而要维护两处一致。
@@ -826,6 +885,7 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 | 网页聊天被打断（停止 / 断线 / 进程重启） | 会话里的「继续执行」按钮（`POST /chat/runs/resume`） | 不追加新消息，从断点继续；已执行的**工具不重跑**，没结果的补跑 |
 | A2A 任务暂停等确认（INPUT_REQUIRED） | 带 `taskId` 发消息，data part 传 `{"approved": true/false}` | 决策写进恢复点，同一任务续跑 |
 | A2A 任务被服务重启打断 | 带 `taskId` 发文本消息 | 挂起的调用按拒绝处理，文本作为新指令续跑 |
+| 规划模式：第一份计划等确认 | 计划卡片上的按钮（`POST /chat/runs/plan-confirm`） | 同意（可带改过的步骤）则执行；不同意则退回普通循环 |
 
 恢复是**手动触发**的（按钮 / 客户端发消息），服务重启后不会自动拉起烧 token。重启时启动清扫（`chat/apps.py`）把遗留的 running 运行翻成 interrupted；且断点只在仍是会话"最新动静"时可恢复——用户已经开了新一轮的话，旧断点继续跑会把旧回答插到新对话中间。
 
@@ -836,10 +896,54 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 ### 引擎侧接口（`agent_engine/`）
 
 - `checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖 Django
+- `planner.py`：`run_planned(...)`，与 `run_agent` 平级的编排器（见上文「规划模式」）
 - `run_agent(..., resume=..., pause_on_approval=..., extra_user_message=...)`：
   - `resume`：从第 N 轮继续、token 续算、补跑未完成的工具批次、挂起审批按 `decision` 处理
   - `pause_on_approval=True`：需确认的工具没有同步确认通道时 yield `paused` 事件后结束（A2A 用）
   - `extra_user_message`：文本续写的新指令由引擎在"工具批次补完之后"插入历史（`tool_calls` 与结果之间夹 user 消息会被接口 400）
+
+## 日志
+
+目标：**事后仅凭日志就能还原"什么时间、谁、哪个请求、做了什么、耗时多少、错在哪"**。
+
+### 去哪看
+
+- **控制台**：人类可读格式，开发时实时看。
+- **`logs/app.jsonl`**：按天轮转的 JSON 行文件（凌晨切分，保留 14 天），事后排障/统计用。每行一条 JSON：
+
+```json
+{"time": "2026-12-10T12:00:00.123+08:00", "level": "INFO", "logger": "agent_engine.agent",
+ "message": "LLM 第 1 轮调用完成 (812.3ms)", "request_id": "a1b2c3d4e5f6", "session_id": "s1…",
+ "run_id": "8f98c40b…", "task_id": "-", "module": "agent", "lineno": 250, "func": "run_agent",
+ "event": "llm_call", "model": "glm-4.7", "iteration": 1, "duration_ms": 812.3,
+ "prompt_tokens": 1200, "completion_tokens": 180, "total_tokens": 1380}
+```
+
+### 关联 ID：一次请求的全链路串联
+
+| ID | 含义 | 由谁生成 |
+|----|------|---------|
+| `request_id` | 一次 HTTP 请求（中间件生成，12 位），响应头 `X-Request-ID` 可与页面报错对上号 | `chat/middleware.py` |
+| `session_id` | 会话（网页聊天与 A2A 的 `contextId` 同源） | `chat/views.py` / 客户端 |
+| `run_id` | 一次 agent 运行（= AgentRun 表主键；A2A 场景即 task_id） | `chat/views.py` / TaskStore |
+| `task_id` | A2A 任务 | `TaskStore.create` |
+
+四个 ID 走 `contextvars` 承载、handler 侧统一注入（`glassbox/logging_kit.py`）。线程边界（聊天 worker 线程、A2A runner 线程）由宿主用 `copy_context().run(...)` / `log_context_setup` 显式携带——所以引擎一行日志也自动带着这串 ID。
+
+### 级别归属
+
+| 级别 | 记什么 |
+|------|--------|
+| ERROR | 请求异常（带堆栈）、agent run 失败 |
+| WARNING | LLM 重试、运行被取消、审批被拒、任务暂停等确认、MCP 调用异常 |
+| INFO | HTTP 请求进出、LLM 每轮调用（耗时+token）、工具调用（耗时）、审批结果、run 开始/完成 |
+| DEBUG | 落库/run 事件明细、历史读取条数 |
+
+默认 INFO；`LOG_LEVEL=DEBUG python manage.py runserver` 可整体调档。
+
+### 脱敏口径
+
+默认只记**元数据**：消息长度、工具名、状态、耗时、token 数——**不记**消息正文、工具参数与结果内容。API key、MCP headers/env 值永不入日志（配置回显也只给键名）。另有 `SecretScrubFilter` 兜底网：`sk-` 令牌、`Bearer`、`api_key=/authorization=` 形态即使失误打进日志也会被打码成 `***`。密钥在日志文件里 grep 不到。
 
 ## 故障排查
 
@@ -868,6 +972,9 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 - MCP 服务端认证（当前仅监听 127.0.0.1 + DNS rebinding 防护，没有访问口令；headers 鉴权只用于连接外部服务）
 - MCP 工具审批粒度（当前所有外部工具一律需确认；尚不支持按工具单独放行或"本次会话内记住"）
 - MCP 凭据加密（headers / env 当前明文存库，仅保证不回显）
+- 规划模式的 A2A 支持（当前 A2A 任务只走普通循环）
+- 规划模式下确认时编辑步骤依赖（当前沿用原计划的依赖，只能增删步骤、改标题与说明）
+- 规划模式用更小的模型做判断 / 规划 / 汇总（当前与执行共用一份 LLM 配置）
 
 ## 功能架构图（`/architecture`）
 

@@ -334,7 +334,8 @@ class ResumePointTest(unittest.TestCase):
     def test_round_trip(self):
         point = ResumePoint(iteration=3, usage={"total_tokens": 99}, awaiting=None)
         data = point.to_dict()
-        self.assertEqual(data["v"], 1)
+        self.assertEqual(data["v"], 2)
+        self.assertIsNone(data["plan"])
         restored = ResumePoint.from_dict(data)
         self.assertEqual(restored.iteration, 3)
         self.assertEqual(restored.usage, {"total_tokens": 99})
@@ -347,6 +348,23 @@ class ResumePointTest(unittest.TestCase):
         self.assertIsNone(ResumePoint.from_dict({"v": 1}))
         self.assertIsNone(ResumePoint.from_dict({"v": 1, "iteration": 0}))
         self.assertIsNone(ResumePoint.from_dict({"v": 1, "iteration": "2"}))
+
+    def test_v1_checkpoint_still_resumes(self):
+        """规划模式加入之前落库的 v1 检查点：照常恢复，计划视为没有。"""
+        point = ResumePoint.from_dict(
+            {"v": 1, "iteration": 4, "usage": {"total_tokens": 7}, "awaiting": None})
+        self.assertIsNotNone(point)
+        self.assertEqual(point.iteration, 4)
+        self.assertIsNone(point.plan)
+
+    def test_plan_round_trip(self):
+        plan = {"phase": "execute", "steps": [{"id": "s1"}]}
+        restored = ResumePoint.from_dict(
+            ResumePoint(iteration=2, plan=plan).to_dict())
+        self.assertEqual(restored.plan, plan)
+        # 计划不是合法结构时丢弃，但检查点其余部分仍可用
+        restored = ResumePoint.from_dict({"v": 2, "iteration": 2, "plan": "x"})
+        self.assertIsNone(restored.plan)
 
     def test_awaiting_validation(self):
         point = ResumePoint.from_dict({

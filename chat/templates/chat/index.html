@@ -130,7 +130,17 @@
         </button>
       </div>
       <div class="composer-meta">
-        <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
+        <span class="composer-hints">
+          <label class="orchestration" title="复杂任务先拆成步骤清单、你确认后逐步执行。自动 = 模型自己判断要不要拆；关 = 普通循环">
+            <span>规划</span>
+            <select id="orchestration">
+              <option value="auto">自动</option>
+              <option value="plan">总是规划</option>
+              <option value="off">关</option>
+            </select>
+          </label>
+          <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
+        </span>
         <span id="composer-status" class="composer-status">就绪</span>
       </div>
     </div>
@@ -325,6 +335,7 @@
 <script src="{% static 'chat/js/api.js' %}"></script>
 <script src="{% static 'chat/js/ui.js' %}"></script>
 <script src="{% static 'chat/js/trace.js' %}"></script>
+<script src="{% static 'chat/js/plan.js' %}"></script>
 <script src="{% static 'chat/js/sessions.js' %}"></script>
 <script src="{% static 'chat/js/chat.js' %}"></script>
 <script src="{% static 'chat/js/settings.js' %}"></script>

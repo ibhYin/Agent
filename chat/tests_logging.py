@@ -22,6 +22,7 @@ from glassbox.logging_kit import (
 
 from .models import AgentRun, ChatMessage
 from .tests_a2a import FAKE_LLM_CONFIG, TOOL_THEN_ANSWER, _user_msg, fake_openai
+from .tests_plan import plain_planner
 
 
 def _record(msg="hello", level=logging.INFO, **extra):
@@ -279,7 +280,7 @@ class ViewsLoggingTest(TestCase):
             yield from events
 
         with patch("chat.views.run_agent") as fake_agent, \
-                patch("chat.views.MCPHub"):
+                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
             fake_agent.return_value = gen()
             resp = self.client.post(
                 "/chat/stream",

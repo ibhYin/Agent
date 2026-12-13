@@ -1513,3 +1513,144 @@ select option { background: var(--panel); color: var(--text); }
 }
 .thought.note .thought-dot { background: var(--text-3); }
 .thought.note .thought-label { color: var(--text-3); }
+
+/* 规划模式（plan-and-execute） */
+
+/* 输入区上方：规划模式下拉框 */
+.composer-hints { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.composer-hints kbd { margin: 0 1px; }
+.orchestration { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.orchestration select {
+  padding: 2px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-family: var(--sans);
+  font-size: 11px;
+  cursor: pointer;
+  outline: none;
+}
+.orchestration select:focus { border-color: var(--accent); }
+
+/* 中栏：计划卡片 */
+.msg.plan .msg-avatar { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); }
+.msg.plan .msg-main { max-width: 92%; }
+
+.plan-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: normal;
+}
+.plan-card.editable { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--panel); }
+
+.plan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.plan-title { font-weight: 600; color: var(--text); }
+.plan-phase {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.plan-replans { font-family: var(--mono); font-size: 10px; color: var(--amber); }
+.plan-goal { margin-bottom: 8px; color: var(--text-3); font-size: 11.5px; }
+
+.plan-steps { display: flex; flex-direction: column; gap: 6px; }
+.plan-step {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.plan-mark { width: 16px; flex: 0 0 auto; text-align: center; font-family: var(--mono); font-size: 12px; color: var(--text-3); }
+.plan-step.running .plan-mark { color: var(--accent); animation: pulse 1.2s infinite; }
+.plan-step.done .plan-mark { color: var(--green); }
+.plan-step.blocked .plan-mark { color: var(--red); }
+.plan-step.skipped .plan-mark { color: var(--text-3); }
+
+.plan-step-body { flex: 1; min-width: 0; }
+.plan-step-head { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; }
+.plan-step-id { font-family: var(--mono); font-size: 10px; color: var(--text-3); }
+.plan-step-title { color: var(--text); font-weight: 500; }
+.plan-step-state { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--text-3); }
+.plan-step.running .plan-step-state { color: var(--accent); }
+.plan-step.done .plan-step-state { color: var(--green); }
+.plan-step.blocked .plan-step-state { color: var(--red); }
+.plan-step-detail, .plan-step-note { color: var(--text-3); font-size: 11.5px; }
+.plan-step-summary { margin-top: 3px; color: var(--text-2); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
+
+.plan-note { margin-top: 8px; color: var(--amber); font-size: 11.5px; }
+.plan-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.plan-hint { color: var(--text-3); font-size: 11px; }
+
+/* 待确认：每一步变成可编辑的输入框 */
+.plan-card.editable .plan-step { position: relative; flex-direction: column; gap: 5px; padding-right: 52px; }
+.plan-edit-title, .plan-edit-detail {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12px;
+  outline: none;
+}
+.plan-edit-title { font-weight: 600; }
+.plan-edit-detail { resize: vertical; min-height: 44px; line-height: 1.5; }
+.plan-edit-title:focus, .plan-edit-detail:focus { border-color: var(--accent); }
+.plan-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--sans);
+  font-size: 11px;
+  cursor: pointer;
+}
+.plan-del:hover { background: var(--red-soft); color: var(--red); }
+.plan-card.editable .plan-foot .btn.ghost:first-child { margin-right: auto; }
+
+/* 右栏：计划块，每一步的工具调用归到它名下 */
+.plan-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+.plan-block-head { display: flex; gap: 8px; align-items: baseline; font-family: var(--mono); font-size: 10.5px; }
+.plan-block-title { color: var(--accent); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.plan-block-count { color: var(--text-3); }
+
+.plan-group { display: flex; flex-direction: column; gap: 6px; }
+.plan-group-head { display: flex; gap: 7px; align-items: baseline; font-size: 11.5px; }
+.plan-group-id { font-family: var(--mono); font-size: 10px; color: var(--text-3); }
+.plan-group-title { color: var(--text); }
+.plan-group-state { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--text-3); }
+.plan-group.running .plan-mark, .plan-group.running .plan-group-state { color: var(--accent); }
+.plan-group.done .plan-mark, .plan-group.done .plan-group-state { color: var(--green); }
+.plan-group.blocked .plan-mark, .plan-group.blocked .plan-group-state { color: var(--red); }
+.plan-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 7px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}

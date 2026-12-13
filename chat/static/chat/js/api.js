@@ -140,25 +140,51 @@ const api = {
    * 发送消息并消费 SSE 流。
    * 用 fetch + ReadableStream 而不是 EventSource：EventSource 只能 GET，
    * 而这里要 POST 消息体，也需要把 4xx/5xx 当成错误处理。
+   * orchestration：随消息切换会话的规划模式（auto/plan/off），不传则沿用会话当前的。
    */
-  async streamChat({ sessionId, message, onEvent, signal }) {
-    const res = await fetch("/chat/stream", {
+  async streamChat({ sessionId, message, orchestration, onEvent, signal }) {
+    await postSSE("/chat/stream",
+                  { session_id: sessionId, message, orchestration }, onEvent, signal);
+  },
+
+  // ---------- 规划模式（plan-and-execute）----------
+
+  // 设置会话的规划模式：auto（模型判断要不要拆步骤）| plan（每次都先规划）| off（普通循环）
+  setOrchestration: (sessionId, mode) =>
+    requestJSON("/chat/orchestration", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, message }),
-      signal,
-    });
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const data = await res.json();
-        if (data.error) detail = data.error;
-      } catch (_) { /* ignore */ }
-      throw new Error(detail);
-    }
-    await consumeSSE(res, onEvent);
+      body: JSON.stringify({ session_id: sessionId, mode }),
+    }),
+
+  /**
+   * 对一份待确认的计划表态并继续执行（SSE）。
+   * approved=false：不按计划走，退回普通循环；approved=true 时 steps 是用户
+   * 改过的步骤清单，不传则按原计划执行。
+   */
+  async confirmPlan({ runId, approved, steps, onEvent, signal }) {
+    await postSSE("/chat/runs/plan-confirm",
+                  { run_id: runId, approved, steps }, onEvent, signal);
   },
 };
+
+/** POST 一个 JSON 请求体并消费返回的 SSE 流；非 2xx 当成错误抛出。 */
+async function postSSE(url, body, onEvent, signal) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data.error) detail = data.error;
+    } catch (_) { /* ignore */ }
+    throw new Error(detail);
+  }
+  await consumeSSE(res, onEvent);
+}
 
 async function consumeSSE(res, onEvent) {
   const reader = res.body.getReader();

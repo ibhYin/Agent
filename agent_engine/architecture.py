@@ -143,6 +143,16 @@ NODES = [
                 "没有则解析 Thought: 前缀；同步生成器是核心约束。"
                 "进入循环前先修剪老工具正文，再按档位裁掉过长的旧历史，"
                 "数据库与页面不受影响。"),
+    _node("planner", "core", "规划模式（plan-and-execute）", "先拆步骤，再逐步执行，出错重规划",
+          "与 run_agent 平级的编排器：判断要不要拆分 → 生成计划 → 等用户确认 → "
+          "就绪步骤并行交给 run_agent 执行 → 走不通就重规划 → 汇总。",
+          files=["agent_engine/planner.py", "chat/static/chat/js/plan.js"],
+          symbols=["run_planned", "_normalize_steps", "_run_ready", "_merge_replan",
+                   "plan_event", "planCard.handle"],
+          inputs=["消息历史", "会话的规划模式", "恢复点里的计划"],
+          outputs=["plan 事件", "带 step_id 的步骤事件", "done"],
+          notes="规划器不碰工具，所有执行都走 run_agent，所以工具确认原样生效。"
+                "每个步骤是独立上下文，它的消息不进主对话历史；计划状态存在检查点里。"),
     _node("tools-registry", "core", "工具注册表", "@tool + schema 自动生成",
           "一份注册表同时服务 LLM、页面工具列表与对外 MCP 服务。",
           files=["agent_engine/tools.py"],
@@ -267,6 +277,9 @@ _EDGE_SPECS = [
     ("api-config", "models", "LLM 配置", "primary"),
     ("api-mcp", "models", "服务配置", "primary"),
     ("api-chat", "agent-loop", "run_agent", "primary"),
+    ("api-chat", "planner", "run_planned / plan-confirm", "primary"),
+    ("planner", "agent-loop", "每个步骤一次 run_agent", "primary"),
+    ("planner", "llm", "判断 / 规划 / 重规划 / 汇总", "primary"),
     ("api-config", "tools-registry", "本地 schema", "primary"),
     ("api-mcp", "mcp-client", "探活 / 测试", "primary"),
 
@@ -322,6 +335,8 @@ FEATURES = [
             {"text": "text_delta 打字机效果，支持停止生成", "nodes": ["chat-ui", "api-chat", "agent-loop"]},
             {"text": "历史回放：用户 / 助手文本按角色重建", "nodes": ["chat-ui", "api-chat", "models"]},
             {"text": "轻量 Markdown（加粗与代码）", "nodes": ["chat-ui"]},
+            {"text": "规划模式：先出计划卡片，确认后逐步执行、出错自动重规划",
+             "nodes": ["chat-ui", "planner", "agent-loop"]},
         ],
     },
     {

@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 
 # checkpoint 结构版本。宿主落库时带上；恢复时版本对不上就当没有检查点
 # （整轮重跑），宁可重做也不能拿旧结构乱解释。
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
+# 仍可恢复的旧版本。v1 = 没有计划字段（规划模式加入之前的检查点），按"无计划"还原
+COMPATIBLE_VERSIONS = (1, CHECKPOINT_VERSION)
 
 
 @dataclass
@@ -42,6 +44,9 @@ class ResumePoint:
     #  "decision": True|False|None}。decision 由宿主在恢复前填入；
     # None 表示还没决策（chat 恢复时重新走审批弹窗）。
     awaiting: dict | None = None
+    # 规划模式的计划状态（见 agent_engine/planner.py::PlanState.to_dict）。
+    # None = 普通循环的运行，或旧版检查点。
+    plan: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -49,6 +54,7 @@ class ResumePoint:
             "iteration": self.iteration,
             "usage": dict(self.usage),
             "awaiting": dict(self.awaiting) if self.awaiting else None,
+            "plan": dict(self.plan) if self.plan else None,
         }
 
     @classmethod
@@ -58,7 +64,8 @@ class ResumePoint:
         返回 None 时调用方按全新运行处理——这正是"没有检查点"的语义，
         断点续跑只应该在数据完整可信时生效。
         """
-        if not isinstance(data, dict) or data.get("v") != CHECKPOINT_VERSION:
+        # 版本只认兼容清单里的：太新（别的版本写的）或太旧都不猜，按没有检查点处理
+        if not isinstance(data, dict) or data.get("v") not in COMPATIBLE_VERSIONS:
             return None
         iteration = data.get("iteration")
         if not isinstance(iteration, int) or iteration < 1:
@@ -75,15 +82,19 @@ class ResumePoint:
                 # decision 只认三态；其他值一律当"还没决定"（默认不执行）
                 if awaiting.get("decision") not in (True, False, None):
                     awaiting["decision"] = None
-        return cls(iteration=iteration, usage=usage, awaiting=awaiting)
+        plan = data.get("plan")
+        if not isinstance(plan, dict):
+            plan = None
+        return cls(iteration=iteration, usage=usage, awaiting=awaiting, plan=plan)
 
 
 def make_checkpoint(iteration: int, usage: dict,
-                    awaiting: dict | None = None) -> dict:
+                    awaiting: dict | None = None, plan: dict | None = None) -> dict:
     """引擎在检查点边界构造的落库 dict（也是 checkpoint 事件的载荷）。"""
     return {
         "v": CHECKPOINT_VERSION,
         "iteration": int(iteration),
         "usage": dict(usage),
         "awaiting": awaiting,
+        "plan": plan,
     }

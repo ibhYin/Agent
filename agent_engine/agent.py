@@ -14,6 +14,7 @@ run_agent 是一个生成器，逐步 yield 事件（dict），调用方（Djang
 - 没有该字段时，退回解析 content 里的 "Thought:" 文本前缀（普通模型）
 - 两种情况都会产出 {"type": "thought", ...} 事件，前端右栏统一展示
 """
+import collections.abc
 import json
 import logging
 import random
@@ -30,7 +31,8 @@ from .checkpoint import ResumePoint, make_checkpoint
 from .context import keep_recent, prune_tool_bodies
 from .skills import SkillLibrary, load_skill_tool
 from .approvals import ApprovalCoordinator
-from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool, requires_confirmation
+from .tools import (TOOL_REGISTRY, build_tools_schema, execute_tool, execute_tool_result,
+                    requires_confirmation)
 
 MAX_ITERATIONS = 10
 
@@ -90,7 +92,9 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
               approvals: ApprovalCoordinator | None = None,
               skill_mode_resolver=None,
               resume=None, pause_on_approval: bool = False,
-              extra_user_message: dict | None = None):
+              extra_user_message: dict | None = None,
+              extra_tools: dict | None = None,
+              terminal_tools: collections.abc.Collection[str] | None = None):
     """消息历史 -> 事件流。事件类型：
     - {"type":"text_delta","content"}   模型输出文本分片（前端打字机效果）
     - {"type":"tool_start","id","name","args","source"}  开始执行某个工具
@@ -138,6 +142,15 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     的工具批次补完之后再进历史——tool_calls 与结果之间不能夹 user 消息，否则
     下一轮请求会被接口直接拒绝（400）——所以由引擎在正确时机 append，
     宿主不要自己塞进 messages。
+
+    extra_tools：可选，{工具名: (函数, 元数据)}，形态同 TOOL_REGISTRY。本次运行
+    临时挂进来的本地工具——不写全局注册表，别的运行看不见。规划模式用它给
+    步骤执行器挂 finish_step（见 agent_engine/planner.py）。确认判断与执行
+    都按本地工具的规则走，所以带 requires_confirmation 的额外工具同样要过用户确认。
+
+    terminal_tools：可选，工具名集合。模型调用了其中的工具，执行完就以该工具的
+    返回值作为最终回答结束（同批剩余调用不执行、补占位结果）。给"调一下就
+    该收尾"的工具用；不传则行为与从前完全一致。
     """
     cfg = config.get_config(llm_config)
     if not cfg["api_key"]:
@@ -160,6 +173,8 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
     # 本地工具（@tool 注册表 + load_skill）+ 外部 MCP 工具合并成一份 schema
     tools_schema = build_tools_schema()
+    if extra_tools:
+        tools_schema = tools_schema + build_tools_schema(extra_tools)
     if mcp_hub is not None:
         tools_schema = tools_schema + mcp_hub.connect_all()
 
@@ -418,7 +433,9 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
             # 需确认的工具：有副作用的本地工具（注册表标记）+ 所有外部 MCP 工具
             # （远程服务声明的能力未必可信，一律先过宿主）。
             needs_confirm = (
-                requires_confirmation(tc["name"]) if source == "local"
+                requires_confirmation(tc["name"])
+                or requires_confirmation(tc["name"], extra_tools)
+                if source == "local"
                 else True
             )
             decision: bool | None = True if not needs_confirm else None
@@ -493,6 +510,8 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
             tool_started = time.perf_counter()
             if source == "mcp":
                 result = _run_mcp_tool(mcp_hub, tc["name"], tc["arguments"])
+            elif extra_tools and tc["name"] in extra_tools:
+                result = _execute_extra_tool(extra_tools, tc["name"], tc["arguments"])
             else:
                 result = execute_tool(tc["name"], tc["arguments"])
             tool_duration_ms = round((time.perf_counter() - tool_started) * 1000, 1)
@@ -504,6 +523,15 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
             tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
             messages.append(tool_message)
             yield {"type": "message", "message": tool_message}
+
+            if terminal_tools and tc["name"] in terminal_tools:
+                # 收尾工具已执行：同批剩下的调用不再执行，补占位结果让历史自洽
+                for skipped in pending[index + 1:]:
+                    skipped_message = _skipped_tool_message(skipped)
+                    messages.append(skipped_message)
+                    yield {"type": "message", "message": skipped_message}
+                yield {"type": "done", "content": result, "usage": total_usage}
+                return
 
         if resumed_batch_round:
             # 恢复第一轮的批次补完了。挂起审批的决策已消费（后续检查点
@@ -653,6 +681,17 @@ def _make_client(base_url: str, api_key: str):
     # max_retries=0：重试由 run_agent 自己做（可见、可取消、带退避）。
     # SDK 内部默认也会重试 2 次，两层叠加既不可控也看不见，这里关掉。
     return OpenAI(base_url=base_url, api_key=api_key, http_client=_http_client(), max_retries=0)
+
+
+def _execute_extra_tool(extra_tools: dict, name: str, arguments_json: str) -> str:
+    """执行调用方临时挂进来的本地工具，契约与 execute_tool 一致（不抛异常）。"""
+    try:
+        args = json.loads(arguments_json) if arguments_json else {}
+    except Exception as e:
+        return f"工具执行出错：参数不是合法 JSON：{type(e).__name__}: {e}"
+    if not isinstance(args, dict):
+        return f"工具执行出错：参数必须是 JSON 对象，收到 {type(args).__name__}"
+    return execute_tool_result(name, args, extra_tools)[0]
 
 
 def _run_mcp_tool(mcp_hub, name: str, arguments_json: str) -> str:

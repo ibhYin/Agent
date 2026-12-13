@@ -3,6 +3,7 @@
 这一层的错误不会报错，只会让模型**悄悄少看一段历史**或者在每一轮
 多花一次请求，所以每条都要单独锁住。
 """
+from .tests_plan import plain_planner
 import json
 import unittest
 from unittest.mock import patch
@@ -215,6 +216,7 @@ class ChatStreamCompactionTest(TestCase):
             yield {"type": "done", "content": "ok"}
 
         with patch("chat.views.run_agent", side_effect=fake_agent), \
+                patch("chat.views.run_planned", plain_planner), \
                 patch("chat.views.MCPHub") as fake_hub:
             fake_hub.return_value = fake_hub
             resp = self.client.post(

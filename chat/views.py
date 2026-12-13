@@ -12,6 +12,8 @@
 - POST /chat/approve           用户确认一次待执行的工具调用（凭 approval_token）
 - GET  /chat/runs/pending      会话最近一条可恢复的运行（前端"继续执行"按钮用）
 - POST /chat/runs/resume       从断点恢复一次被中断的运行（SSE，与 /chat/stream 同构）
+- POST /chat/runs/plan-confirm 确认/修改/拒绝一份待确认的计划（SSE，接着执行）
+- POST /chat/orchestration     设置会话的规划模式（auto/plan/off）
 - GET  /chat/mcp               外部 MCP 服务配置（文件 + 数据库，env 不回显）
 - POST /chat/mcp/save          新增或更新一个 MCP 服务
 - POST /chat/mcp/delete        删除一个数据库里的 MCP 服务
@@ -36,10 +38,11 @@ from django.views.decorators.csrf import csrf_exempt
 from agent_engine import architecture, config
 from agent_engine.agent import CancelToken, _ensure_skills, get_skill_library, run_agent
 from agent_engine.approvals import ApprovalCoordinator
-from agent_engine.checkpoint import ResumePoint
+from agent_engine.checkpoint import CHECKPOINT_VERSION, ResumePoint
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
 from agent_engine.mcp_servers import builtin_specs
+from agent_engine.planner import MODES as ORCHESTRATION_MODES, _normalize_steps, run_planned
 from agent_engine.skills import format_explicit_invocation, parse_slash_invocation
 from agent_engine.tools import build_tools_schema
 from agent_engine.tool_digest import tool_digest
@@ -82,8 +85,39 @@ def architecture_data(request):
 
 def history(request):
     session_id = request.GET.get("session_id", "")
-    messages = [m.payload for m in ChatMessage.objects.filter(session_id=session_id)]
-    return JsonResponse({"messages": messages})
+    rows = list(ChatMessage.objects.filter(session_id=session_id))
+    session = ChatSession.objects.filter(session_id=session_id).first()
+    return JsonResponse({
+        "messages": _with_plans(session_id, rows),
+        "orchestration": session.orchestration if session else "auto",
+    })
+
+
+def _with_plans(session_id: str, rows: list) -> list[dict]:
+    """历史消息（payload 的副本）+ 每条用户消息那一轮的计划快照。
+
+    计划不存消息本体：它是那次运行的产物，存在 AgentRun.checkpoint.plan 里。
+    这里按时间对回每条用户消息（取它之后开始的那次带计划的运行），只加在接口
+    返回里，不写回 ChatMessage——私有字段进了 payload 会被原样发给模型接口。
+    """
+    planned = AgentRun.objects.filter(
+        session_id=session_id, checkpoint__plan__isnull=False).order_by("created_at")
+    messages, turns, times = [], [], []
+    for row in rows:
+        payload = dict(row.payload) if isinstance(row.payload, dict) else row.payload
+        messages.append(payload)
+        if isinstance(payload, dict) and payload.get("role") == "user":
+            turns.append(payload)
+            times.append(row.created_at)
+    # 一次遍历把运行分给各轮：runs 按时间升序，归到"它开始前最后一条"用户消息
+    index = 0
+    for run in planned:
+        plan = (run.checkpoint or {}).get("plan") or {}
+        while index < len(turns) and times[index] <= run.created_at:
+            index += 1
+        if index and plan.get("steps"):
+            turns[index - 1]["plan"] = plan
+    return messages
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +311,8 @@ def config_save(request):
 
 def _stream_agent_run(request, *, session_id: str, llm_config: dict,
                       history_messages: list, run_row=None, resume=None,
-                      prelude: dict | None = None, skill_mode_resolver=None):
+                      prelude: dict | None = None, skill_mode_resolver=None,
+                      mode: str = "auto"):
     """跑一次 run_agent 并以 SSE 转发——chat_stream 与断点恢复共用这套机制。
 
     chat_stream 只负责"准备一次新对话"（会话/配置/历史/斜杠命令），运行
@@ -300,6 +335,10 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
     run_row：复用的运行记录（断点恢复）；None 则新建一条 chat 运行。
     resume：恢复点（checkpoint.ResumePoint）；None = 全新运行。
     prelude：在任何 agent 事件之前先推给前端的通知（如压缩提示）。
+    mode：会话的规划模式（auto/plan/off，见 agent_engine/planner.py）。只对
+    "全新运行"生效——续跑一律沿用原来的走法：检查点里有计划就接着执行计划，
+    没有就是普通循环。续跑时重新判断"要不要拆分"没有意义（活已经干了一半），
+    还会让半截的工具调用和一份新计划撞在一起。
     """
     run_started = time.perf_counter()
     if run_row is not None:
@@ -351,6 +390,18 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
             run.checkpoint = ckpt
             run.iteration = int(ckpt.get("iteration") or 0)
             run.usage = ckpt.get("usage") or {}
+            if kind == "paused" and ((ckpt.get("plan") or {}).get("phase") == "confirm"):
+                # 规划模式：首份计划等用户确认，确认前运行挂起（可从 /chat/runs/plan-confirm 续跑）
+                run.state = "awaiting_input"
+        elif kind == "plan":
+            # 计划快照进检查点：刷新后按它回放计划卡片，中断后凭它续跑
+            ckpt = dict(run.checkpoint or {})
+            ckpt.setdefault("v", CHECKPOINT_VERSION)
+            ckpt.setdefault("iteration", run.iteration)
+            ckpt.setdefault("usage", run.usage or {})
+            ckpt.setdefault("awaiting", None)
+            ckpt["plan"] = event.get("plan")
+            run.checkpoint = ckpt
         elif kind == "done":
             run.state = "completed"
         elif kind == "error":
@@ -394,10 +445,23 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
             try:
                 if prelude is not None:
                     events.put(prelude)
-                for event in run_agent(history_messages, llm_config, mcp_hub=hub,
+                if (resume is not None and resume.plan is not None) or (
+                        resume is None and mode in ORCHESTRATION_MODES and mode != "off"):
+                    # 续跑且检查点里有计划 → 接着执行计划；
+                    # 全新运行且没关规划 → 交给编排器（auto 档由它判断要不要拆分）
+                    engine = run_planned(history_messages, llm_config, mcp_hub=hub,
+                                         cancel=cancel, approvals=coordinator,
+                                         skill_mode_resolver=skill_mode_resolver,
+                                         resume=resume, mode=mode)
+                else:
+                    engine = run_agent(history_messages, llm_config, mcp_hub=hub,
                                        cancel=cancel, approvals=coordinator,
                                        skill_mode_resolver=skill_mode_resolver,
-                                       resume=resume):
+                                       resume=resume)
+                for event in engine:
+                    if event.get("type") == "plan":
+                        # 前端确认计划时要指明是哪次运行
+                        event["run_id"] = run.run_id
                     events.put(event)
             except Exception:
                 # 工作线程里的异常到不了请求线程，不留痕的话请求线程会一直等
@@ -480,12 +544,18 @@ def chat_stream(request):
         return JsonResponse({"error": "message 不能为空"}, status=400)
     if not session_id:
         session_id = uuid.uuid4().hex
+    # 规划模式可以随消息一起切换（前端下拉框），存回会话，之后的轮次沿用
+    orchestration = str(data.get("orchestration", "") or "").strip()
+    if orchestration and orchestration not in ORCHESTRATION_MODES:
+        return JsonResponse({"error": "orchestration 必须是 auto / plan / off"}, status=400)
 
     # 会话不存在就建一个（兼容旧前端直接带 session_id 过来的情况），
     # 第一条用户消息自动成为标题
     session, created = ChatSession.objects.get_or_create(session_id=session_id)
     if not session.title:
         session.title = user_text[:80]
+    if orchestration:
+        session.orchestration = orchestration
     session.save()  # 触发 updated_at，让会话排到左栏最前面
 
     # 请求元数据：只记长度不记正文（谁=IP+会话、发了多长的消息）；
@@ -563,7 +633,8 @@ def chat_stream(request):
     return _stream_agent_run(request, session_id=session_id, llm_config=llm_config,
                              history_messages=history_messages,
                              prelude=compaction_event,
-                             skill_mode_resolver=SkillMode.mode_for)
+                             skill_mode_resolver=SkillMode.mode_for,
+                             mode=session.orchestration)
 
 
 @csrf_exempt
@@ -586,6 +657,8 @@ def pending_run(request):
         "run_id": run.run_id,
         "state": run.state,
         "iteration": run.iteration,
+        # 规划模式：挂着的是一份等确认的计划（按钮文案不同）
+        "awaiting_plan": ((run.checkpoint or {}).get("plan") or {}).get("phase") == "confirm",
         "updated_at": run.updated_at.isoformat() if run.updated_at else None,
     }})
 
@@ -613,31 +686,131 @@ def resume_run(request):
     run_id = str(data.get("run_id", ""))[:64].strip()
     if not run_id:
         return JsonResponse({"error": "run_id 不能为空"}, status=400)
-    run = AgentRun.objects.filter(run_id=run_id).first()
-    if run is None:
-        return JsonResponse({"error": "运行不存在"}, status=404)
-    if run.kind != "chat":
-        return JsonResponse({"error": "A2A 任务请带 taskId 发消息恢复，不走这个端点"}, status=400)
-    if run.state not in AgentRun.RESUMABLE_STATES:
-        return JsonResponse({"error": f"运行状态为 {run.state}，不可恢复"}, status=409)
-    latest = AgentRun.resumable_for(run.session_id)
-    if latest is None or latest.run_id != run.run_id:
-        return JsonResponse({"error": "该断点已不是会话里最新的动静，不能恢复"}, status=409)
+    run, error = _resumable_run(run_id)
+    if error is not None:
+        return error
+    run_session = ChatSession.objects.filter(session_id=run.session_id).first()
+    return _resume_response(request, run, llm_config=_llm_config(), resume=resume_point_of(run),
+                            mode=run_session.orchestration if run_session else "auto")
 
+
+# 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；
+# 生产环境应删除该装饰器，并在前端通过 {% csrf_token %} + X-CSRFToken 头校验。
+@csrf_exempt
+def plan_confirm(request):
+    """POST /chat/runs/plan-confirm {"run_id", "approved", "steps"?}：对一份待确认的计划表态。
+
+    - approved=true：按确认后的计划接着执行。steps 可选——用户在卡片上改过的步骤
+      （增删改标题/说明/依赖）；没传就用原计划。改过的步骤要重新过一遍校验
+      （id 唯一、依赖成环、不超过上限），不合法直接 400，不替用户猜。
+    - approved=false：不按计划走，退回普通循环回答这一条。
+
+    返回 SSE 流，事件格式与 /chat/stream 一致。只有"等确认"状态下的运行能调；
+    调用后运行不再可确认（防重复提交）。
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+    run_id = str(data.get("run_id", ""))[:64].strip()
+    if not run_id:
+        return JsonResponse({"error": "run_id 不能为空"}, status=400)
+    run, error = _resumable_run(run_id)
+    if error is not None:
+        return error
+    ckpt = dict(run.checkpoint or {})
+    plan = ckpt.get("plan") or {}
+    ckpt.setdefault("v", CHECKPOINT_VERSION)
+    ckpt.setdefault("iteration", run.iteration or 1)
+    ckpt.setdefault("usage", run.usage or {})
+    if plan.get("phase") != "confirm":
+        return JsonResponse({"error": "该运行没有待确认的计划"}, status=409)
+
+    if data.get("approved") is True:
+        if data.get("steps") is not None:
+            steps = _normalize_steps(data.get("steps"), strict=True)
+            if steps is None:
+                return JsonResponse({"error": "计划不合法：每步需要有 id 和标题，依赖只能指向"
+                                              "排在前面的步骤（不能成环），且不超过步数上限"},
+                                     status=400)
+            plan["steps"] = steps
+        plan["phase"] = "execute"
+    else:
+        plan["phase"] = "direct"
+    ckpt["plan"] = plan
+    run.checkpoint = ckpt
+    run.save(update_fields=["checkpoint", "updated_at"])
+    logger.info("计划确认: %s", "执行" if plan["phase"] == "execute" else "退回普通循环",
+                extra={"event": "plan_confirmed", "approved": plan["phase"] == "execute",
+                       "steps": len(plan.get("steps") or [])})
+    run_session = ChatSession.objects.filter(session_id=run.session_id).first()
+    return _resume_response(request, run, llm_config=_llm_config(),
+                            resume=ResumePoint.from_dict(run.checkpoint),
+                            mode=run_session.orchestration if run_session else "auto")
+
+
+@csrf_exempt
+def orchestration_save(request):
+    """POST /chat/orchestration {"session_id", "mode": "auto"|"plan"|"off"}：设置会话的规划模式。"""
+    if request.method != "POST":
+        return JsonResponse({"error": "仅支持 POST"}, status=405)
+    try:
+        data = _json_body(request)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+    session_id = str(data.get("session_id", "")).strip()
+    mode = str(data.get("mode", "")).strip()
+    if not session_id:
+        return JsonResponse({"error": "缺少 session_id"}, status=400)
+    if mode not in ORCHESTRATION_MODES:
+        return JsonResponse({"error": "mode 必须是 auto / plan / off"}, status=400)
+    updated = ChatSession.objects.filter(session_id=session_id).update(orchestration=mode)
+    if not updated:
+        return JsonResponse({"error": "会话不存在"}, status=404)
+    return JsonResponse({"ok": True, "mode": mode})
+
+
+def _llm_config() -> dict:
     db_config = LLMConfig.singleton()
-    llm_config = {
+    return {
         "base_url": db_config.base_url,
         "api_key": decrypt_secret(db_config.api_key_encrypted),
         "model": db_config.model,
     }
+
+
+def resume_point_of(run: AgentRun) -> "ResumePoint | None":
+    """检查点损坏/缺失时 from_dict 返回 None：按全新运行处理（整轮重跑）。"""
+    return ResumePoint.from_dict(run.checkpoint)
+
+
+def _resumable_run(run_id: str):
+    """取出一条可恢复的 chat 运行；不可恢复时第二个返回值是现成的错误响应。"""
+    run = AgentRun.objects.filter(run_id=run_id).first()
+    if run is None:
+        return None, JsonResponse({"error": "运行不存在"}, status=404)
+    if run.kind != "chat":
+        return None, JsonResponse(
+            {"error": "A2A 任务请带 taskId 发消息恢复，不走这个端点"}, status=400)
+    if run.state not in AgentRun.RESUMABLE_STATES:
+        return None, JsonResponse({"error": f"运行状态为 {run.state}，不可恢复"}, status=409)
+    latest = AgentRun.resumable_for(run.session_id)
+    if latest is None or latest.run_id != run.run_id:
+        return None, JsonResponse(
+            {"error": "该断点已不是会话里最新的动静，不能恢复"}, status=409)
+    return run, None
+
+
+def _resume_response(request, run, *, llm_config: dict, resume, mode: str):
     # 历史照 chat_stream 的口径重建（摘要 + 覆盖点之后），但不再追加新
     # 用户消息、也不再触发压缩——压缩是发起那一轮之前做的事，恢复只用结果。
     history_messages = load_for_model(run.session_id)
-    resume_point = ResumePoint.from_dict(run.checkpoint)
-    # 检查点损坏/缺失时 from_dict 返回 None：按全新运行处理（整轮重跑）
     return _stream_agent_run(request, session_id=run.session_id, llm_config=llm_config,
                              history_messages=history_messages,
-                             run_row=run, resume=resume_point)
+                             run_row=run, resume=resume,
+                             skill_mode_resolver=SkillMode.mode_for, mode=mode)
 
 
 # 本地学习项目用 @csrf_exempt 简化（前端无需处理 token）；
