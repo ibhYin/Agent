@@ -12,13 +12,13 @@ import logging
 import os
 from pathlib import Path
 
-from .mcp_client import MCPServerSpec, mcp_tool_name
-from .mcp_client import MCPClient
+from .client import MCPServerSpec, mcp_tool_name
+from .client import MCPClient
 
 logger = logging.getLogger(__name__)
 
 # 配置文件位置：项目根目录（与 manage.py 同级）
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from ..paths import PROJECT_ROOT
 CONFIG_PATH = Path(os.environ.get("AGENT_MCP_CONFIG") or (PROJECT_ROOT / "mcp.json"))
 
 

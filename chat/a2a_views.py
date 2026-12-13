@@ -13,7 +13,7 @@
 会话复用：A2A 的 contextId 直接映射到本项目的 ChatSession，
 所以外部 agent 的对话会出现在左栏，能在页面上接着聊。
 
-协议版本：**v1.0**。与 0.2.5 的差异见 agent_engine/a2a_protocol.py 顶部说明。
+协议版本：**v1.0**。与 0.2.5 的差异见 agent_engine/a2a/protocol.py 顶部说明。
 """
 import json
 import logging
@@ -23,8 +23,8 @@ from django.http import JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-import agent_engine.a2a_protocol as proto
-from agent_engine.mcp_config import MCPHub
+import agent_engine.a2a.protocol as proto
+from agent_engine.mcp.config import MCPHub
 from glassbox.logging_kit import update_log_context
 
 from .crypto import decrypt_secret
@@ -34,7 +34,7 @@ from .models import ChatMessage, ChatSession, LLMConfig
 logger = logging.getLogger(__name__)
 
 # 进程内共享：所有请求复用同一份任务表（写穿与水合回调见下面两个函数）
-from agent_engine.a2a_server import TaskRunner, TaskStore  # noqa: E402
+from agent_engine.a2a.server import TaskRunner, TaskStore  # noqa: E402
 
 
 def _llm_config() -> dict:
@@ -192,7 +192,7 @@ def _mcp_specs() -> list:
     碰上写事务就是 "database table is locked"。这里读好再交给线程，
     读失败也不该让任务挂掉：退化成"没有 MCP 工具"。
     """
-    from agent_engine.mcp_config import load_specs
+    from agent_engine.mcp.config import load_specs
 
     try:
         return load_specs()
@@ -206,7 +206,7 @@ def agent_card(request):
     row = LLMConfig.singleton()
     model = row.model or ""
 
-    from agent_engine.tools import build_tools_schema
+    from agent_engine.tools.registry import build_tools_schema
 
     tool_names = [t["function"]["name"] for t in build_tools_schema()]
 
@@ -214,8 +214,8 @@ def agent_card(request):
     # 每次都 spawn 子进程既慢又吵。这里按已配置的服务名查内置目录拿到**真实工具名**，
     # 让 build_agent_card 的技能推导能匹配上（占位名匹配不到任何规则）。
     try:
-        from agent_engine.mcp_config import load_specs
-        from agent_engine.mcp_servers import builtin_specs
+        from agent_engine.mcp.config import load_specs
+        from agent_engine.mcp.servers import builtin_specs
 
         catalog = {item["name"]: item.get("tools", []) for item in builtin_specs()}
         for spec in load_specs():

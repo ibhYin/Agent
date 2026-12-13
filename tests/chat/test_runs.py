@@ -18,9 +18,9 @@ from unittest.mock import patch
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
-import agent_engine.agent as agent_mod
-import agent_engine.a2a_protocol as proto
-from agent_engine.checkpoint import ResumePoint
+import agent_engine.graph.react as agent_mod
+import agent_engine.a2a.protocol as proto
+from agent_engine.graph.checkpoint import ResumePoint
 
 from chat import a2a_views
 from chat.apps import sweep_stale_runs

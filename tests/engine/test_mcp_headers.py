@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_engine.mcp_client import MCPClient, MCPServerSpec
-from agent_engine.mcp_config import load_file_specs
+from agent_engine.mcp.client import MCPClient, MCPServerSpec
+from agent_engine.mcp.config import load_file_specs
 
 
 class SpecHeadersTest(unittest.TestCase):

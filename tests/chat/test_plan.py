@@ -18,7 +18,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from django.utils import timezone
 
-from agent_engine.checkpoint import ResumePoint
+from agent_engine.graph.checkpoint import ResumePoint
 
 from chat.models import AgentRun, ChatMessage, ChatSession
 

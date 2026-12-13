@@ -20,9 +20,9 @@ from unittest.mock import patch
 
 from django.test import TestCase, TransactionTestCase
 
-import agent_engine.a2a_protocol as proto
-import agent_engine.agent as agent_mod
-from agent_engine.a2a_server import TaskRunner, TaskStore
+import agent_engine.a2a.protocol as proto
+import agent_engine.graph.react as agent_mod
+from agent_engine.a2a.server import TaskRunner, TaskStore
 from chat.models import ChatMessage, ChatSession
 
 
@@ -49,7 +49,7 @@ class _ToolCall:
 
 
 def fake_openai(rounds):
-    """返回一个可 patch 到 agent_engine.agent.OpenAI 的假客户端。"""
+    """返回一个可 patch 到 agent_engine.graph.react.OpenAI 的假客户端。"""
     state = {"i": 0}
 
     class _Completions:
@@ -424,11 +424,11 @@ class A2AHttpTest(TransactionTestCase):
 
         MCPServerConfig.objects.create(
             name="sqlite", transport="stdio", command="x",
-            args=["-m", "agent_engine.mcp_servers.sqlite"],
+            args=["-m", "agent_engine.mcp.servers.sqlite"],
             env={"MCP_SQLITE_DB": "/tmp/x.db"}, enabled=True)
         MCPServerConfig.objects.create(
             name="filesystem", transport="stdio", command="x",
-            args=["-m", "agent_engine.mcp_servers.fs"], enabled=True)
+            args=["-m", "agent_engine.mcp.servers.fs"], enabled=True)
 
         card = self.client.get("/agent-card.json").json()
         skill_ids = {s["id"] for s in card["skills"]}
@@ -899,7 +899,7 @@ class _FakeHttpResp:
 
 
 class ReferenceClientTest(TransactionTestCase):
-    """用 agent_engine.a2a_client（只依赖标准库）真的跑一遍请求-响应。
+    """用 agent_engine.a2a.client（只依赖标准库）真的跑一遍请求-响应。
 
     前面的用例走 Django test client，测的是"视图对不对"；
     这里测的是"一个照着 /a2a/guide 写的客户端能不能用"——两者会分叉：
@@ -958,7 +958,7 @@ class ReferenceClientTest(TransactionTestCase):
 
     def test_card_and_guide_are_consistent_for_a_client(self):
         """客户端只读卡片和指南就该知道怎么连：绑定、版本、方法名。"""
-        from agent_engine.a2a_client import A2AClient
+        from agent_engine.a2a.client import A2AClient
 
         client = A2AClient("http://testserver")
 
@@ -975,7 +975,7 @@ class ReferenceClientTest(TransactionTestCase):
 
     def test_client_send_message_roundtrip(self):
         """客户端发一条消息，能拿到终态与产物，并且事后还能复取到。"""
-        from agent_engine.a2a_client import A2AClient, _text_of
+        from agent_engine.a2a.client import A2AClient, _text_of
 
         client = A2AClient("http://testserver")
 
@@ -996,7 +996,7 @@ class ReferenceClientTest(TransactionTestCase):
 
     def test_client_streaming_roundtrip(self):
         """流式：最后一条终态之前必须已经收到 artifact。"""
-        from agent_engine.a2a_client import A2AClient
+        from agent_engine.a2a.client import A2AClient
 
         client = A2AClient("http://testserver")
 

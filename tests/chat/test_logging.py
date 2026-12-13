@@ -8,7 +8,7 @@ import logging
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
+import agent_engine.graph.react as agent_mod
 from django.test import TestCase, TransactionTestCase
 
 from glassbox.logging_kit import (
@@ -544,7 +544,7 @@ class McpClientAndHistoryLoggingTest(unittest.TestCase):
 
     def test_mcp_call_without_connection_is_fast_failure_not_timed(self):
         """未连接的 call 不该产生 tool_call 计时日志（那属于 agent.py 的打点）。"""
-        from agent_engine.mcp_client import MCPClient, MCPServerSpec
+        from agent_engine.mcp.client import MCPClient, MCPServerSpec
 
         client = MCPClient(MCPServerSpec(name="s", transport="stdio", command="nope"))
         self.assertIn("未连接", client.call("any_tool", {})[0])

@@ -395,7 +395,7 @@ class MCPPanelApiTest(TestCase):
         self.fs_root = Path(self.tmp.name)
         (self.fs_root / "a.txt").write_text("hello", encoding="utf-8")
 
-        patcher = patch("agent_engine.mcp_config.CONFIG_PATH", Path(self.tmp.name) / "none.json")
+        patcher = patch("agent_engine.mcp.config.CONFIG_PATH", Path(self.tmp.name) / "none.json")
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -404,7 +404,7 @@ class MCPPanelApiTest(TestCase):
             "name": name,
             "transport": "stdio",
             "command": sys.executable,
-            "args": ["-m", "agent_engine.mcp_servers.fs"],
+            "args": ["-m", "agent_engine.mcp.servers.fs"],
             "cwd": str(PROJECT_ROOT),
         }
         if with_env:
@@ -524,7 +524,7 @@ class MCPStaleConfigTest(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        patcher = patch("agent_engine.mcp_config.CONFIG_PATH", Path(self.tmp.name) / "none.json")
+        patcher = patch("agent_engine.mcp.config.CONFIG_PATH", Path(self.tmp.name) / "none.json")
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -543,7 +543,7 @@ class MCPStaleConfigTest(TestCase):
             "name": "ghost",
             "transport": "stdio",
             "command": sys.executable,
-            "args": ["-m", "agent_engine.mcp_servers.fs"],
+            "args": ["-m", "agent_engine.mcp.servers.fs"],
             "cwd": "/definitely/not/a/real/directory",
         })
         self.assertEqual(resp.status_code, 400)
@@ -556,7 +556,7 @@ class MCPStaleConfigTest(TestCase):
             "name": "nocwd",
             "transport": "stdio",
             "command": sys.executable,
-            "args": ["-m", "agent_engine.mcp_servers.fs"],
+            "args": ["-m", "agent_engine.mcp.servers.fs"],
         })
         self.assertEqual(resp.status_code, 200)
 
@@ -564,7 +564,7 @@ class MCPStaleConfigTest(TestCase):
         """手工塞一条旧路径（模拟改名前的快照），内置卡片应报「配置已过期」。"""
         MCPServerConfig.objects.create(
             name="filesystem", transport="stdio", command=sys.executable,
-            args=["-m", "agent_engine.mcp_servers.fs"],
+            args=["-m", "agent_engine.mcp.servers.fs"],
             cwd="/Volumes/old/agent_ybh",
             env={"MCP_FS_ROOT": "/Volumes/old/agent_ybh/workspace"},
         )
@@ -583,7 +583,7 @@ class MCPStaleConfigTest(TestCase):
         """走一次 save（即前端「更新配置」）后，cwd 与 env 都应被修正。"""
         MCPServerConfig.objects.create(
             name="filesystem", transport="stdio", command=sys.executable,
-            args=["-m", "agent_engine.mcp_servers.fs"],
+            args=["-m", "agent_engine.mcp.servers.fs"],
             cwd="/Volumes/old/agent_ybh",
             env={"MCP_FS_ROOT": "/Volumes/old/agent_ybh/workspace"},
         )
@@ -630,8 +630,8 @@ class ToolsEndpointTest(TestCase):
         每个测试不重置的话，前一个测试注册过的 load_skill 会让后一个
         "捡现成"，冷启动就测不出来了。
         """
-        import agent_engine.agent as agent_mod
-        import agent_engine.tools as tools_mod
+        import agent_engine.graph.react as agent_mod
+        import agent_engine.tools.registry as tools_mod
         agent_mod._SKILLS_READY = False
         tools_mod.TOOL_REGISTRY.pop("load_skill", None)
 
@@ -641,7 +641,7 @@ class ToolsEndpointTest(TestCase):
 
     def test_cold_start_includes_load_skill(self):
         self._reset_skills()
-        from agent_engine.tools import build_tools_schema
+        from agent_engine.tools.registry import build_tools_schema
         before = [t["function"]["name"] for t in build_tools_schema()]
         self.assertNotIn("load_skill", before, "前置：确实处于冷启动")
 
@@ -666,7 +666,7 @@ class ToolsEndpointTest(TestCase):
         import sys as _sys
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            patcher = patch("agent_engine.mcp_config.CONFIG_PATH", Path(tmp) / "none.json")
+            patcher = patch("agent_engine.mcp.config.CONFIG_PATH", Path(tmp) / "none.json")
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -674,7 +674,7 @@ class ToolsEndpointTest(TestCase):
                 "name": "filesystem",
                 "transport": "stdio",
                 "command": _sys.executable,
-                "args": ["-m", "agent_engine.mcp_servers.fs"],
+                "args": ["-m", "agent_engine.mcp.servers.fs"],
                 "cwd": str(PROJECT_ROOT),
                 "env": {"MCP_FS_ROOT": tmp},
             }), content_type="application/json")

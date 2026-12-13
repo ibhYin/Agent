@@ -39,11 +39,11 @@ import re
 import threading
 import time
 
-from . import config
-from .agent import CancelToken, _make_client, _is_cancelled, run_agent
+from .. import config
+from .react import CancelToken, _make_client, _is_cancelled, run_agent
 from .checkpoint import ResumePoint, make_checkpoint
-from .compaction import rule_digest
-from .tools import build_tools_schema
+from ..memory.compaction import rule_digest
+from ..tools.registry import build_tools_schema
 
 MAX_PLAN_STEPS = 8        # 每份计划最多几步
 MAX_PARALLEL_STEPS = 3    # 同时最多跑几步
@@ -579,7 +579,7 @@ def _run_ready(plan, messages, cfg, client, hub, cancel, approvals, skill_mode_r
 
 
 def agent_cancel_token():
-    from .agent import CancelToken
+    from .react import CancelToken
     return CancelToken()
 
 

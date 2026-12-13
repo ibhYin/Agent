@@ -1,8 +1,7 @@
 """本地 MCP 服务的共用小工具。"""
-from pathlib import Path
 
-# agent_engine/mcp_servers/common.py -> 项目根目录（GlassBox/）
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# agent_engine/mcp/servers/common.py -> 项目根目录（GlassBox/）
+from ...paths import PROJECT_ROOT
 
 
 def make_toolbox():

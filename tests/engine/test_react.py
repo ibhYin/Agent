@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import openai
 
-import agent_engine.agent as agent_mod
+import agent_engine.graph.react as agent_mod
 
 
 class _Delta:

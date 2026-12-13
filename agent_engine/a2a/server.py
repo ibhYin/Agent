@@ -18,8 +18,8 @@ import threading
 import time
 from collections import OrderedDict
 
-import agent_engine.a2a_protocol as proto
-from agent_engine.agent import run_agent
+import agent_engine.a2a.protocol as proto
+from agent_engine.graph.react import run_agent
 
 logger = logging.getLogger(__name__)
 

@@ -36,16 +36,16 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from agent_engine import architecture, config
-from agent_engine.agent import CancelToken, _ensure_skills, get_skill_library, run_agent
+from agent_engine.graph.react import CancelToken, _ensure_skills, get_skill_library, run_agent
 from agent_engine.approvals import ApprovalCoordinator
-from agent_engine.checkpoint import CHECKPOINT_VERSION, ResumePoint
-from agent_engine.mcp_client import MCPClient, MCPServerSpec
-from agent_engine.mcp_config import MCPHub, load_file_specs, load_specs
-from agent_engine.mcp_servers import builtin_specs
-from agent_engine.planner import MODES as ORCHESTRATION_MODES, _normalize_steps, run_planned
-from agent_engine.skills import format_explicit_invocation, parse_slash_invocation
-from agent_engine.tools import build_tools_schema
-from agent_engine.tool_digest import tool_digest
+from agent_engine.graph.checkpoint import CHECKPOINT_VERSION, ResumePoint
+from agent_engine.mcp.client import MCPClient, MCPServerSpec
+from agent_engine.mcp.config import MCPHub, load_file_specs, load_specs
+from agent_engine.mcp.servers import builtin_specs
+from agent_engine.graph.planner import MODES as ORCHESTRATION_MODES, _normalize_steps, run_planned
+from agent_engine.tools.skills import format_explicit_invocation, parse_slash_invocation
+from agent_engine.tools.registry import build_tools_schema
+from agent_engine.tools.digest import tool_digest
 
 from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
@@ -335,7 +335,7 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
     run_row：复用的运行记录（断点恢复）；None 则新建一条 chat 运行。
     resume：恢复点（checkpoint.ResumePoint）；None = 全新运行。
     prelude：在任何 agent 事件之前先推给前端的通知（如压缩提示）。
-    mode：会话的规划模式（auto/plan/off，见 agent_engine/planner.py）。只对
+    mode：会话的规划模式（auto/plan/off，见 agent_engine/graph/planner.py）。只对
     "全新运行"生效——续跑一律沿用原来的走法：检查点里有计划就接着执行计划，
     没有就是普通循环。续跑时重新判断"要不要拆分"没有意义（活已经干了一半），
     还会让半截的工具调用和一份新计划撞在一起。

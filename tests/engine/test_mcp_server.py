@@ -18,8 +18,8 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.types import TextContent
 
-from agent_engine.mcp_server import build_server
-from agent_engine.tools import TOOL_REGISTRY
+from agent_engine.mcp.server import build_server
+from agent_engine.tools.registry import TOOL_REGISTRY
 
 from agent_engine.paths import PROJECT_ROOT
 # 工具沙箱目录（.gitignore 已忽略）；测试写入后自己清理
@@ -75,12 +75,12 @@ class InProcessServerTest(unittest.IsolatedAsyncioTestCase):
 
 
 class StdioTransportTest(unittest.IsolatedAsyncioTestCase):
-    """真实路径：客户端 spawn 一个 `python -m agent_engine.mcp_server` 子进程。"""
+    """真实路径：客户端 spawn 一个 `python -m agent_engine.mcp.server` 子进程。"""
 
     async def test_stdio_subprocess_serves_tools(self):
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "agent_engine.mcp_server"],
+            args=["-m", "agent_engine.mcp.server"],
             cwd=str(PROJECT_ROOT),
         )
         async with Client(params, read_timeout_seconds=20) as client:
@@ -95,7 +95,7 @@ class StdioTransportTest(unittest.IsolatedAsyncioTestCase):
 class NoDjangoDependencyTest(unittest.TestCase):
     def test_imports_without_django_settings(self):
         code = (
-            "import sys; import agent_engine.mcp_server; "
+            "import sys; import agent_engine.mcp.server; "
             "assert 'django' not in sys.modules, '意外 import 了 Django'; "
             "print('ok')"
         )
@@ -115,7 +115,7 @@ class NoDjangoDependencyTest(unittest.TestCase):
         （见 agent_engine/paths.py）。
         """
         code = (
-            "import sys; import agent_engine.mcp_server; "
+            "import sys; import agent_engine.mcp.server; "
             "assert 'dotenv' not in sys.modules, 'MCP 服务端 import 了 dotenv'; "
             "print('ok')"
         )

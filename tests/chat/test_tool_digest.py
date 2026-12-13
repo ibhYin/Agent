@@ -12,7 +12,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from django.utils import timezone
 
-from agent_engine.tool_digest import tool_digest
+from agent_engine.tools.digest import tool_digest
 
 from chat.models import MCPServerConfig
 from chat.views import _digest_state

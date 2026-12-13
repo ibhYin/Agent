@@ -5,13 +5,13 @@
 可用环境变量 MCP_FS_ROOT 指向别的目录（启动这个服务的进程必须能读到）。
 
 运行：
-    python -m agent_engine.mcp_servers.fs              # stdio
-    python -m agent_engine.mcp_servers.fs --transport sse --port 8031
+    python -m agent_engine.mcp.servers.fs              # stdio
+    python -m agent_engine.mcp.servers.fs --transport sse --port 8031
 """
 import os
 from pathlib import Path
 
-from agent_engine.mcp_server import run_cli
+from agent_engine.mcp.server import run_cli
 
 from .common import PROJECT_ROOT, make_toolbox
 

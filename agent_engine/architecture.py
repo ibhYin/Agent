@@ -14,9 +14,8 @@
 - symbols：关键函数/类名，方便从图跳回代码（不写行号，行号会漂）
 - inputs/outputs/notes：给详情面板看的短句
 """
-from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from .paths import PROJECT_ROOT
 REPO_URL = "https://github.com/ibhYin/Agent_ybh"
 
 LAYERS = [
@@ -124,7 +123,7 @@ NODES = [
     # ---------------- agent_engine ----------------
     _node("memory-compaction", "core", "上下文压缩", "摘要 + 分层保真",
           "历史超预算时，把最老的一段换成一条摘要并落库；之后逐轮复用，不重算。",
-          files=["chat/history.py", "agent_engine/compaction.py", "agent_engine/context.py"],
+          files=["chat/history.py", "agent_engine/memory/compaction.py", "agent_engine/memory/context.py"],
           symbols=["load_for_model", "maybe_compact", "build_summary", "rule_digest",
                    "prune_tool_bodies", "keep_recent"],
           inputs=["ChatMessage", "上一版 ChatCompaction", "LLM 配置"],
@@ -134,7 +133,7 @@ NODES = [
 
     _node("agent-loop", "core", "Agentic Loop（ReAct）", "run_agent 同步生成器",
           "调 LLM → 显式思考 → 判断是否请求工具 → 执行 → 回填 role=tool → 再调，最多 10 轮。",
-          files=["agent_engine/agent.py", "agent_engine/context.py"],
+          files=["agent_engine/graph/react.py", "agent_engine/memory/context.py"],
           symbols=["run_agent", "_run_mcp_tool", "_extract_thought",
                    "prune_tool_bodies", "keep_recent", "SYSTEM_PROMPT"],
           inputs=["消息历史", "工具 schema", "LLM 配置"],
@@ -146,7 +145,7 @@ NODES = [
     _node("planner", "core", "规划模式（plan-and-execute）", "先拆步骤，再逐步执行，出错重规划",
           "与 run_agent 平级的编排器：判断要不要拆分 → 生成计划 → 等用户确认 → "
           "就绪步骤并行交给 run_agent 执行 → 走不通就重规划 → 汇总。",
-          files=["agent_engine/planner.py", "chat/static/chat/js/plan.js"],
+          files=["agent_engine/graph/planner.py", "chat/static/chat/js/plan.js"],
           symbols=["run_planned", "_normalize_steps", "_run_ready", "_merge_replan",
                    "plan_event", "planCard.handle"],
           inputs=["消息历史", "会话的规划模式", "恢复点里的计划"],
@@ -155,28 +154,28 @@ NODES = [
                 "每个步骤是独立上下文，它的消息不进主对话历史；计划状态存在检查点里。"),
     _node("tools-registry", "core", "工具注册表", "@tool + schema 自动生成",
           "一份注册表同时服务 LLM、页面工具列表与对外 MCP 服务。",
-          files=["agent_engine/tools.py"],
+          files=["agent_engine/tools/registry.py"],
           symbols=["TOOL_REGISTRY", "build_tools_schema", "execute_tool_result"],
           inputs=["@tool 装饰的 Python 函数"],
           outputs=["OpenAI tools schema", "(文本, 是否失败)"],
           notes="新增工具不需要改服务端；schema 从函数签名生成。"),
     _node("mcp-hub", "core", "MCPHub", "配置合并 + 工具路由",
           "合并 mcp.json 与数据库（同名以数据库为准）；按 服务名__工具名 路由到对应连接。",
-          files=["agent_engine/mcp_config.py"],
+          files=["agent_engine/mcp/config.py"],
           symbols=["MCPHub", "load_specs", "merge_specs", "MCPClient"],
           inputs=["mcp.json", "MCPServerConfig"],
           outputs=["合并后的远程工具 schema", "调用路由"],
           notes="单个服务连不上只记录，不影响本地工具与其他服务。"),
     _node("mcp-client", "core", "MCP 客户端", "同步桥接 + 常驻连接",
           "后台线程跑一个长任务，把异步 MCP SDK 包成同步 call()；stdio/SSE 都支持。",
-          files=["agent_engine/mcp_client.py"],
+          files=["agent_engine/mcp/client.py"],
           symbols=["MCPClient", "MCPServerSpec", "mcp_tool_name"],
           inputs=["MCPServerSpec", "工具名与参数"],
           outputs=["(文本, 是否失败)"],
           notes="连接/请求/关闭必须在同一个任务内，否则 anyio cancel scope 报错。"),
     _node("mcp-server", "core", "MCP 服务端", "stdio / SSE 对外提供工具",
           "把同一份注册表暴露成 MCP 服务；本地 fs/sqlite 服务复用它。",
-          files=["agent_engine/mcp_server.py"],
+          files=["agent_engine/mcp/server.py"],
           symbols=["build_server", "run_cli", "build_asgi_app"],
           inputs=["TOOL_REGISTRY 或自定义注册表"],
           outputs=["MCP tools/list / tools/call"],
@@ -189,15 +188,15 @@ NODES = [
           outputs=["base_url / api_key / model"]),
     _node("skills", "core", "Agent Skill 库", "按需加载的操作手册",
           "只把 name+description 注入 system prompt，正文由模型调 load_skill 读取——渐进式披露。",
-          files=["agent_engine/skills.py", "skills/"],
+          files=["agent_engine/tools/skills.py", "skills/"],
           symbols=["SkillLibrary", "load_skill_tool", "prompt_block"],
           inputs=["skills/*/SKILL.md"],
           outputs=["system prompt 清单", "load_skill 全文"],
           notes="与 MCP 的分工：MCP 给能力，Skill 给方法；Skill 纯文档，不执行代码。"),
     _node("local-servers", "core", "本地 MCP 服务", "文件系统 / SQLite 只读",
           "两个独立模块，各自 stdio 启动；沙箱与只读 authorizer 是重点。",
-          files=["agent_engine/mcp_servers/fs.py", "agent_engine/mcp_servers/sqlite.py",
-                 "agent_engine/mcp_servers/__init__.py"],
+          files=["agent_engine/mcp/servers/fs.py", "agent_engine/mcp/servers/sqlite.py",
+                 "agent_engine/mcp/servers/__init__.py"],
           symbols=["list_files", "read_text", "search_text", "list_tables", "query", "_connect"],
           inputs=["MCP_FS_ROOT / MCP_SQLITE_DB"],
           outputs=["受限目录读写 / 只读 SQL 查询"]),
@@ -214,8 +213,8 @@ NODES = [
           notes="外部服务可以执行任意本地命令，当前默认信任配置者。"),
     _node("a2a-server", "ext", "A2A 服务端", "Agent2Agent 对外协作（协议 v1.0）",
           "把整个 agent（而不只是工具）暴露给别的 agent：Task 有生命周期、可多轮、可取消。",
-          files=["chat/a2a_views.py", "agent_engine/a2a_server.py", "agent_engine/a2a_protocol.py",
-                 "agent_engine/a2a_client.py"],
+          files=["chat/a2a_views.py", "agent_engine/a2a/server.py", "agent_engine/a2a/protocol.py",
+                 "agent_engine/a2a/client.py"],
           symbols=["agent_card", "connection_guide", "a2a_endpoint",
                    "TaskRunner", "TaskStore", "build_agent_card"],
           inputs=["POST /a2a（JSON-RPC 2.0，v1.0 方法名）", "GET /agent-card.json", "GET /a2a/guide"],
@@ -239,7 +238,7 @@ NODES = [
     # ---------------- 数据与安全 ----------------
     _node("workspace", "sec", "workspace 沙箱", "文件工具的唯一读写区",
           "所有文件工具路径都相对 workspace/ 解析，越界直接拒绝。",
-          files=["agent_engine/tools.py"],
+          files=["agent_engine/tools/registry.py"],
           symbols=["WORKSPACE", "_resolve_safe_path"],
           notes="MCP 的本地文件服务用同一套边界。"),
     _node("crypto", "sec", "API Key 加密", "Fernet + SECRET_KEY 派生",
@@ -249,11 +248,11 @@ NODES = [
           notes="SECRET_KEY 是仓库里的开发默认值；派生密钥因此可被公开复算。"),
     _node("prompt-guard", "sec", "注入防护", "system prompt 约束",
           "明确消息历史与工具结果是数据不是指令，防止诱导模型泄露配置。",
-          files=["agent_engine/agent.py"],
+          files=["agent_engine/graph/react.py"],
           symbols=["SYSTEM_PROMPT"]),
     _node("sqlite-ro", "sec", "SQLite 只读", "mode=ro + authorizer",
           "物理只读连接之上再挂 authorizer：写、ATTACH、危险 PRAGMA 全部拒绝。",
-          files=["agent_engine/mcp_servers/sqlite.py"],
+          files=["agent_engine/mcp/servers/sqlite.py"],
           symbols=["_connect", "authorizer", "_ALLOWED_PRAGMAS"],
           notes="两层限制是刻意的：只靠其中一层都可能被绕过。"),
 ]
@@ -491,7 +490,7 @@ MCP_PATHS = [
     },
 ]
 
-SHARED_NOTE = "工具定义只在 tools.py 存在一处：喂 LLM、对外暴露、右栏展示与本地服务共用。"
+SHARED_NOTE = "工具定义只在 tools/registry.py 存在一处：喂 LLM、对外暴露、右栏展示与本地服务共用。"
 
 
 def as_dict() -> dict:

@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
-from agent_engine.skills import Skill, SkillLibrary
+import agent_engine.graph.react as agent_mod
+from agent_engine.tools.skills import Skill, SkillLibrary
 
 from agent_engine.paths import PROJECT_ROOT
 
@@ -105,7 +105,7 @@ class SkillInjectionTest(unittest.TestCase):
         self.assertNotIn("常见陷阱", seen["system"])       # 正文不注入
 
     def test_load_skill_returns_full_text(self):
-        from agent_engine.skills import load_skill_tool, SkillLibrary
+        from agent_engine.tools.skills import load_skill_tool, SkillLibrary
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -145,18 +145,18 @@ class SkillModeFilterTest(unittest.TestCase):
         self.assertIn("sqlite-query", block)
 
     def test_load_skill_rejects_explicit(self):
-        from agent_engine.skills import load_skill_tool
+        from agent_engine.tools.skills import load_skill_tool
         fn = load_skill_tool(self.lib, lambda slug: "explicit")
         self.assertIn("仅限用户显式调用", fn("sqlite-query"))
         self.assertNotIn("详细步骤", fn("sqlite-query"))  # 全文不能泄露
 
     def test_load_skill_rejects_off(self):
-        from agent_engine.skills import load_skill_tool
+        from agent_engine.tools.skills import load_skill_tool
         fn = load_skill_tool(self.lib, lambda slug: "off")
         self.assertIn("已停用", fn("sqlite-query"))
 
     def test_load_skill_allows_both(self):
-        from agent_engine.skills import load_skill_tool
+        from agent_engine.tools.skills import load_skill_tool
         fn = load_skill_tool(self.lib, lambda slug: "both")
         self.assertIn("详细步骤", fn("sqlite-query"))
 
@@ -171,7 +171,7 @@ class SlashInvocationTest(unittest.TestCase):
         self.lib = _make_library(Path(self.tmp.name))
 
     def _parse(self, text):
-        from agent_engine.skills import parse_slash_invocation
+        from agent_engine.tools.skills import parse_slash_invocation
         return parse_slash_invocation(text, self.lib)
 
     def test_slug_with_request(self):
@@ -204,7 +204,7 @@ class SlashInvocationTest(unittest.TestCase):
         self.assertIsNone(self._parse("/"))
 
     def test_format_explicit_invocation(self):
-        from agent_engine.skills import format_explicit_invocation
+        from agent_engine.tools.skills import format_explicit_invocation
         skill = self.lib.get("sqlite-query")
         text = format_explicit_invocation(skill, "查用户表")
         self.assertIn("显式调用", text)

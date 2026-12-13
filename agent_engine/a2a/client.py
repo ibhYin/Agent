@@ -6,7 +6,7 @@
 
 只用 urllib，不引入 httpx，方便复制到任何地方跑：
 
-    python -m agent_engine.a2a_client "现在几点了？"
+    python -m agent_engine.a2a.client "现在几点了？"
 """
 import json
 import sys

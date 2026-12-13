@@ -2,10 +2,10 @@
 
 同一套实现服务两类用法：
 - 主 agent 的工具（calculate / 时间 / workspace 文件）：
-    python -m agent_engine.mcp_server
-- 独立的本地 MCP 服务（agent_engine/mcp_servers/*）：
-    python -m agent_engine.mcp_servers.fs
-    python -m agent_engine.mcp_servers.sqlite
+    python -m agent_engine.mcp.server
+- 独立的本地 MCP 服务（agent_engine/mcp/servers/*）：
+    python -m agent_engine.mcp.servers.fs
+    python -m agent_engine.mcp.servers.sqlite
 
 调用方只需传「服务名 + 说明 + 自己的注册表」，schema 生成与协议处理都在这里。
 
@@ -22,7 +22,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool_result
+from ..tools.registry import TOOL_REGISTRY, build_tools_schema, execute_tool_result
 
 SERVER_NAME = "agent-ybh"
 SERVER_VERSION = "1.0.0"
@@ -68,7 +68,7 @@ def _make_handlers(registry: dict):
         if caps is None or caps.elicitation is None:
             return None
 
-        from .tools import _func_of
+        from ..tools.registry import _func_of
 
         entry = registry.get(name)
         is_dangerous = bool(entry[1].get("dangerous")) if isinstance(entry, tuple) else False

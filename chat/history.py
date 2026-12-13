@@ -6,14 +6,14 @@
 
 分工：
 - 这一层管**持久化的摘要**（`ChatCompaction`）：只算一次，之后逐轮复用
-- ``agent_engine/context.py`` 管**每次请求的字符预算**：修剪 + 兜底裁剪
+- ``agent_engine/memory/context.py`` 管**每次请求的字符预算**：修剪 + 兜底裁剪
 
 两者叠加，模型侧看到的永远是有界的，而数据库侧永远是完整的。
 """
 import logging
 
-from agent_engine.compaction import build_summary
-from agent_engine.context import MAX_HISTORY_CHARS, _text_length, keep_recent
+from agent_engine.memory.compaction import build_summary
+from agent_engine.memory.context import MAX_HISTORY_CHARS, _text_length, keep_recent
 
 from .models import ChatCompaction, ChatMessage
 

@@ -25,7 +25,7 @@ class ChatSession(models.Model):
 
     session_id = models.CharField(max_length=64, unique=True, db_index=True)
     title = models.CharField(max_length=80, blank=True)
-    # 规划模式（plan-and-execute，见 agent_engine/planner.py）：
+    # 规划模式（plan-and-execute，见 agent_engine/graph/planner.py）：
     # auto = 模型自己判断要不要拆步骤（默认）；plan = 每次都先规划；off = 普通循环
     ORCHESTRATION_CHOICES = [("auto", "自动"), ("plan", "规划"), ("off", "普通")]
     orchestration = models.CharField(max_length=8, choices=ORCHESTRATION_CHOICES,
@@ -65,7 +65,7 @@ class MCPServerConfig(models.Model):
     """外部 MCP 服务配置（页面设置面板维护）。
 
     与项目根目录的 mcp.json 是两条独立的来源，合并时同名以本表为准
-    （见 agent_engine/mcp_config.py::merge_specs）。
+    （见 agent_engine/mcp/config.py::merge_specs）。
     这里不加密：配置里是启动命令和 URL，不含密钥；需要密钥的项目
     应通过 env 字段传递，而 env 在页面里不展示也不回显。
     """
@@ -102,7 +102,7 @@ class SkillMode(models.Model):
     explicit = 仅限用户 /技能名 显式调用，模型自主 load_skill 被拒、
     技能也不进 system prompt 索引；off = 停用，两种调用都拒绝。
     与 LLMConfig/MCPServerConfig 一样走"数据库优先"：改策略即时生效，
-    不用重启（技能文档本身每次请求重扫，见 agent_engine/skills.py）。
+    不用重启（技能文档本身每次请求重扫，见 agent_engine/tools/skills.py）。
     """
 
     MODE_CHOICES = [("both", "均可"), ("explicit", "仅显式"), ("off", "停用")]

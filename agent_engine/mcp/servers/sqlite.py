@@ -11,8 +11,8 @@
 - 项目内 data/sample/shop.db
 
 运行：
-    python -m agent_engine.mcp_servers.sqlite
-    MCP_SQLITE_DB=/path/to.db python -m agent_engine.mcp_servers.sqlite --transport sse --port 8032
+    python -m agent_engine.mcp.servers.sqlite
+    MCP_SQLITE_DB=/path/to.db python -m agent_engine.mcp.servers.sqlite --transport sse --port 8032
 """
 import os
 import sqlite3
@@ -20,7 +20,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from agent_engine.mcp_server import run_cli
+from agent_engine.mcp.server import run_cli
 
 from .common import PROJECT_ROOT, make_toolbox
 

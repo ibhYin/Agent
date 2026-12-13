@@ -27,7 +27,7 @@ def tool(func=None, *, requires_confirmation: bool = False, dangerous: bool = Fa
     requires_confirmation=True：有副作用的工具，本 agent 执行前要用户确认
     （host-mediated consent，见 agent_engine/approvals.py）。
     dangerous=True：作为 MCP 服务对外暴露时，执行前反向请求客户端弹确认
-    （elicitation，见 agent_engine/mcp_server.py）。客户端不支持时静默放行。
+    （elicitation，见 agent_engine/mcp/server.py）。客户端不支持时静默放行。
     只读工具不打扰用户，默认都是 False。两种用法：
 
         @tool                      # 普通工具
@@ -164,7 +164,7 @@ def get_current_time() -> str:
 # ---------------------------------------------------------------------------
 # 示例工具 3：写文件（沙箱限制在项目 workspace/ 目录内，防止越权写任意路径）
 # ---------------------------------------------------------------------------
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from ..paths import PROJECT_ROOT
 WORKSPACE = PROJECT_ROOT / "workspace"   # agent 只能在这里读写文件
 
 

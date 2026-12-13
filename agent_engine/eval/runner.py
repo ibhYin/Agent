@@ -21,8 +21,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import config
-from ..agent import run_agent
-from ..tools import WORKSPACE
+from ..graph.react import run_agent
+from ..tools.registry import WORKSPACE
 from . import dataset
 
 REPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "eval" / "reports"

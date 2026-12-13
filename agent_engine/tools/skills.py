@@ -34,7 +34,7 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from ..paths import PROJECT_ROOT
 SKILLS_DIR = PROJECT_ROOT / "skills"
 
 MAX_BODY_CHARS = 8000          # 单次加载上限，避免把上下文塞爆
@@ -175,7 +175,7 @@ def load_skill_tool(library: SkillLibrary, mode_resolver: Callable[[str], str] |
 
     mode_resolver 同 prompt_block：explicit/off 的技能拒绝模型自主加载。
     """
-    from .tools import tool as register_tool
+    from .registry import tool as register_tool
 
     @register_tool
     def load_skill(name: str) -> str:

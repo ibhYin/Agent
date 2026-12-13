@@ -13,9 +13,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
+import agent_engine.graph.react as agent_mod
 from agent_engine.approvals import ApprovalCoordinator
-from agent_engine.tools import TOOL_REGISTRY, requires_confirmation
+from agent_engine.tools.registry import TOOL_REGISTRY, requires_confirmation
 
 
 class _Delta:

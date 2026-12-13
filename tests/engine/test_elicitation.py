@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 from mcp import types
 
-from agent_engine.mcp_server import _make_handlers
-from agent_engine.mcp_servers.common import make_toolbox
-from agent_engine.tools import TOOL_REGISTRY
+from agent_engine.mcp.server import _make_handlers
+from agent_engine.mcp.servers.common import make_toolbox
+from agent_engine.tools.registry import TOOL_REGISTRY
 
 
 def _ctx(elicitation_supported: bool, elicit_result=None):

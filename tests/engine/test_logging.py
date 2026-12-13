@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
+import agent_engine.graph.react as agent_mod
 from agent_engine.approvals import ApprovalCoordinator
 from tests.engine.test_react import (
     CFG,
@@ -38,7 +38,7 @@ TOOL_THEN_ANSWER = [
 class AgentLoggingTest(unittest.TestCase):
     def test_llm_and_tool_calls_logged_without_content(self):
         with patch.object(agent_mod, "OpenAI", _client(TOOL_THEN_ANSWER)):
-            with self.assertLogs("agent_engine.agent", level="INFO") as cm:
+            with self.assertLogs("agent_engine.graph.react", level="INFO") as cm:
                 events = list(agent_mod.run_agent(
                     [{"role": "user", "content": "算一下 (3+5)*7"}], CFG))
 
@@ -81,7 +81,7 @@ class AgentLoggingTest(unittest.TestCase):
 
         with patch.object(agent_mod, "OpenAI", Client), \
                 patch.object(agent_mod.time, "sleep"):
-            with self.assertLogs("agent_engine.agent", level="INFO") as cm:
+            with self.assertLogs("agent_engine.graph.react", level="INFO") as cm:
                 events = list(agent_mod.run_agent(
                     [{"role": "user", "content": "hi"}], CFG))
 
@@ -105,7 +105,7 @@ class AgentLoggingTest(unittest.TestCase):
         self.addCleanup(self._cleanup_probe)
 
         with patch.object(agent_mod, "OpenAI", _client(rounds)):
-            with self.assertLogs("agent_engine.agent", level="INFO") as cm:
+            with self.assertLogs("agent_engine.graph.react", level="INFO") as cm:
                 for ev in agent_mod.run_agent(
                         [{"role": "user", "content": "写个探针文件"}], CFG,
                         approvals=coordinator):
@@ -137,7 +137,7 @@ class AgentLoggingTest(unittest.TestCase):
             _ToolCall(0, "call_1", "write_file", '{"path": "p.txt"}')]))]]
 
         with patch.object(agent_mod, "OpenAI", _client(rounds)):
-            with self.assertLogs("agent_engine.agent", level="INFO") as cm:
+            with self.assertLogs("agent_engine.graph.react", level="INFO") as cm:
                 events = list(agent_mod.run_agent(
                     [{"role": "user", "content": "写文件"}], CFG,
                     pause_on_approval=True))
@@ -150,7 +150,7 @@ class AgentLoggingTest(unittest.TestCase):
 
     @staticmethod
     def _cleanup_probe():
-        from agent_engine.tools import WORKSPACE
+        from agent_engine.tools.registry import WORKSPACE
 
         probe = WORKSPACE / "logging-probe.txt"
         if probe.exists():

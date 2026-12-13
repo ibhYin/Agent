@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from agent_engine import compaction as compaction_mod
-from agent_engine.compaction import build_summary, rule_digest
-from agent_engine.context import MAX_HISTORY_CHARS, _text_length
+import agent_engine.memory.compaction as compaction_mod
+from agent_engine.memory.compaction import build_summary, rule_digest
+from agent_engine.memory.context import MAX_HISTORY_CHARS, _text_length
 from chat.history import load_for_model, maybe_compact
 from chat.models import ChatCompaction, ChatMessage
 

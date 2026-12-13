@@ -16,9 +16,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
-import agent_engine.planner as planner_mod
-from agent_engine.checkpoint import ResumePoint
+import agent_engine.graph.react as agent_mod
+import agent_engine.graph.planner as planner_mod
+from agent_engine.graph.checkpoint import ResumePoint
 
 from tests.engine.test_react import CFG, _Chunk, _Delta, _ToolCall, _client
 
@@ -556,7 +556,7 @@ class StepThreadLogContextTest(unittest.TestCase):
 class PlanLoggingTest(unittest.TestCase):
     def test_logs_carry_metadata_only(self):
         secret = "这是一段绝不能进日志的计划正文"
-        with self.assertLogs("agent_engine.planner", level="INFO") as captured:
+        with self.assertLogs("agent_engine.graph.planner", level="INFO") as captured:
             _run(resume=_planned(_steps_json(("s1", secret))), default=[
                 _tool_round(_finish_call("done", "机密结果"))], responses=["答"])
         joined = "\n".join(captured.output)

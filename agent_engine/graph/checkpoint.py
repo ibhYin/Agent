@@ -44,7 +44,7 @@ class ResumePoint:
     #  "decision": True|False|None}。decision 由宿主在恢复前填入；
     # None 表示还没决策（chat 恢复时重新走审批弹窗）。
     awaiting: dict | None = None
-    # 规划模式的计划状态（见 agent_engine/planner.py::PlanState.to_dict）。
+    # 规划模式的计划状态（见 agent_engine/graph/planner.py::PlanState.to_dict）。
     # None = 普通循环的运行，或旧版检查点。
     plan: dict | None = None
 

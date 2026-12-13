@@ -26,12 +26,12 @@ import time
 import openai
 from openai import OpenAI
 
-from . import config
+from .. import config
 from .checkpoint import ResumePoint, make_checkpoint
-from .context import keep_recent, prune_tool_bodies
-from .skills import SkillLibrary, load_skill_tool
-from .approvals import ApprovalCoordinator
-from .tools import (TOOL_REGISTRY, build_tools_schema, execute_tool, execute_tool_result,
+from ..memory.context import keep_recent, prune_tool_bodies
+from ..tools.skills import SkillLibrary, load_skill_tool
+from ..approvals import ApprovalCoordinator
+from ..tools.registry import (TOOL_REGISTRY, build_tools_schema, execute_tool, execute_tool_result,
                     requires_confirmation)
 
 MAX_ITERATIONS = 10
@@ -109,7 +109,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     - {"type":"cancelled","content"}  被取消；content 是中断前已生成的回答（可能为空）
     - {"type":"error","message"}    出错（配置错误 / API 错误 / 超过迭代上限）
 
-    mcp_hub：可选的 MCPHub（agent_engine/mcp_config.py）。传入时把外部 MCP 服务的
+    mcp_hub：可选的 MCPHub（agent_engine/mcp/config.py）。传入时把外部 MCP 服务的
     工具合并进 tools schema，执行时按工具名路由回去；不传则行为与从前完全一致。
 
     cancel：可选的 threading.Event。置位后在最近的边界退出：退避等待立刻结束、
@@ -126,7 +126,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
     load_skill 拒绝加载（仅用户显式 /命令 可用，见 chat/views.py）。
     不传则全部按 both 处理，引擎独立使用时行为与从前一致。
 
-    resume：可选的断点续跑入参（agent_engine/checkpoint.py::ResumePoint，
+    resume：可选的断点续跑入参（agent_engine/graph/checkpoint.py::ResumePoint，
     或其 to_dict 形状的 dict）。宿主从落库的检查点还原：循环从 resume.iteration
     继续（迭代预算跨中断连续，不重置）、token 累计接着加；上次的工具批次没跑完
     的话，第一轮跳过 LLM 调用直接补齐缺失的工具结果（已执行的不重跑）；挂起的
@@ -145,7 +145,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
 
     extra_tools：可选，{工具名: (函数, 元数据)}，形态同 TOOL_REGISTRY。本次运行
     临时挂进来的本地工具——不写全局注册表，别的运行看不见。规划模式用它给
-    步骤执行器挂 finish_step（见 agent_engine/planner.py）。确认判断与执行
+    步骤执行器挂 finish_step（见 agent_engine/graph/planner.py）。确认判断与执行
     都按本地工具的规则走，所以带 requires_confirmation 的额外工具同样要过用户确认。
 
     terminal_tools：可选，工具名集合。模型调用了其中的工具，执行完就以该工具的

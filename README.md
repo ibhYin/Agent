@@ -10,7 +10,7 @@
 - 后端：Django 5 + 原生 HTML/JS 前端（无前端框架，静态资源按职责拆分模块）
 - LLM：OpenAI 兼容协议，**任意第三方服务**（DeepSeek / Kimi / 通义千问 / 硅基流动 / vLLM / Ollama…），在页面【设置】里即可切换（.env 仅作可选兜底）
 - 工具：设置面板实时查看可用工具列表（@tool 注册后自动出现）
-- MCP 服务端：同一份工具注册表能作为 **MCP 服务**被 Claude Desktop / Cursor 直接调用，支持 stdio 与 SSE 两种传输（`python -m agent_engine.mcp_server [--transport sse]`）
+- MCP 服务端：同一份工具注册表能作为 **MCP 服务**被 Claude Desktop / Cursor 直接调用，支持 stdio 与 SSE 两种传输（`python -m agent_engine.mcp.server [--transport sse]`）
 - MCP 客户端：本项目的 agent 也能**反过来调用外部 MCP 服务**，在【设置 → MCP 服务】里增删，或写根目录 `mcp.json`
 - 本地 MCP 服务：内置**文件系统**与 **SQLite 只读**两个独立服务，独立页面 `/mcp` 管理状态、工具、启停
 - 架构图：`/architecture` 交互页（分层 / 功能 / 数据流 / MCP 双向 / A2A），节点可点看代码位置
@@ -144,7 +144,7 @@ docs/                  # 设计与取舍记录（不是代码）
 
 关键点：**模型看不见工具的执行过程**。它只知道对话历史里多了一条 `role="tool"` 的消息。是循环把"想"和"做"连接起来。
 
-### 上下文怎么发给模型（`agent_engine/context.py` + `chat/history.py`）
+### 上下文怎么发给模型（`agent_engine/memory/context.py` + `chat/history.py`）
 
 会话历史只增不减，而每一轮都把整段重发一遍，prompt 成本按轮数平方级增长，最后会在某一轮撞上模型的上下文窗口——表现是"聊到某天突然每句都报错"。所以发出去的那一份要经过三层，**保真度从高到低**：
 
@@ -258,7 +258,7 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 ## 规划模式（plan-and-execute）
 
 普通循环是"想一步、做一步"。任务一复杂，模型容易做着做着忘了目标、漏掉步骤。规划模式把"想"和"做"分开：
-**先出一份步骤清单，再照着清单执行，执行中发现问题回头重新规划**（`agent_engine/planner.py`）。
+**先出一份步骤清单，再照着清单执行，执行中发现问题回头重新规划**（`agent_engine/graph/planner.py`）。
 
 ```
 用户消息
@@ -328,7 +328,7 @@ def calculate(expression: str) -> float:
 只需三步（工具名、描述、参数 schema 全部自动生成，前端也自动支持）：
 
 ```python
-from agent_engine.tools import tool, _resolve_safe_path
+from agent_engine.tools.registry import tool, _resolve_safe_path
 
 @tool
 def read_file(path: str) -> str:
@@ -342,10 +342,10 @@ def read_file(path: str) -> str:
 
 ## 把工具暴露成 MCP 服务（可选）
 
-`agent_engine/mcp_server.py` 把**同一份工具注册表**暴露成标准 MCP 服务——不用再写一遍工具定义：`build_tools_schema()` 产出的 JSON Schema 直接就是 MCP 的 `inputSchema`。
+`agent_engine/mcp/server.py` 把**同一份工具注册表**暴露成标准 MCP 服务——不用再写一遍工具定义：`build_tools_schema()` 产出的 JSON Schema 直接就是 MCP 的 `inputSchema`。
 
 ```bash
-python -m agent_engine.mcp_server        # stdio 传输，由 MCP 客户端拉起来
+python -m agent_engine.mcp.server        # stdio 传输，由 MCP 客户端拉起来
 ```
 
 在 Claude Desktop 的 `claude_desktop_config.json` 里加一段（三处路径换成你自己的）：
@@ -355,7 +355,7 @@ python -m agent_engine.mcp_server        # stdio 传输，由 MCP 客户端拉�
   "mcpServers": {
     "agent-ybh": {
       "command": "/opt/anaconda3/envs/agent/bin/python",
-      "args": ["-m", "agent_engine.mcp_server"],
+      "args": ["-m", "agent_engine.mcp.server"],
       "env": { "PYTHONPATH": "/Volumes/xiaoPai/Documents/agent+askdb/glassbox" }
     }
   }
@@ -412,9 +412,9 @@ stdio 是一对一：客户端拉起一个子进程，进程跟着客户端活�
 或者服务常驻（远程机器、容器里），换成 SSE：
 
 ```bash
-python -m agent_engine.mcp_server --transport sse              # http://127.0.0.1:8022/sse
-python -m agent_engine.mcp_server --transport sse --port 9000  # 换端口
-python -m agent_engine.mcp_server --transport sse --host 0.0.0.0  # 对外监听（见下方警告）
+python -m agent_engine.mcp.server --transport sse              # http://127.0.0.1:8022/sse
+python -m agent_engine.mcp.server --transport sse --port 9000  # 换端口
+python -m agent_engine.mcp.server --transport sse --host 0.0.0.0  # 对外监听（见下方警告）
 ```
 
 客户端配置从"拉起命令"变成"一个 URL"：
@@ -649,17 +649,17 @@ req.message.parts.append(Part(text="计算 (3+5)*7，只回数字"))
 
 | 服务 | 工具 | 边界 |
 |---|---|---|
-| `agent_engine/mcp_servers.fs` | `list_files` / `read_text` / `write_text` / `search_text` | 只在 `MCP_FS_ROOT`（默认项目 `workspace/`）内；绝对路径与 `../` 越界被拒 |
-| `agent_engine.mcp_servers.sqlite` | `list_tables` / `describe_table` / `query` | `mode=ro` + authorizer 双重只读；写操作、`ATTACH`、`PRAGMA writable_schema` 全部 `not authorized` |
+| `agent_engine/mcp/servers.fs` | `list_files` / `read_text` / `write_text` / `search_text` | 只在 `MCP_FS_ROOT`（默认项目 `workspace/`）内；绝对路径与 `../` 越界被拒 |
+| `agent_engine.mcp.servers.sqlite` | `list_tables` / `describe_table` / `query` | `mode=ro` + authorizer 双重只读；写操作、`ATTACH`、`PRAGMA writable_schema` 全部 `not authorized` |
 
 两者都是标准 MCP 服务，可以用 stdio 被本项目的 agent 调用，也可以单独跑：
 
 ```bash
-python -m agent_engine.mcp_servers.fs          # 默认根 workspace/
-MCP_FS_ROOT=/tmp/docs python -m agent_engine.mcp_servers.fs
+python -m agent_engine.mcp.servers.fs          # 默认根 workspace/
+MCP_FS_ROOT=/tmp/docs python -m agent_engine.mcp.servers.fs
 
-python -m agent_engine.mcp_servers.sqlite      # 默认找 askdb 的样例库
-MCP_SQLITE_DB=/path/to.db python -m agent_engine.mcp_servers.sqlite
+python -m agent_engine.mcp.servers.sqlite      # 默认找 askdb 的样例库
+MCP_SQLITE_DB=/path/to.db python -m agent_engine.mcp.servers.sqlite
 ```
 
 **管理页**：打开 `/mcp`（聊天页左栏也有入口）。卡片展示每个服务的连接状态、
@@ -689,10 +689,10 @@ MCP 配置里存的是**绝对路径**（`cwd` 与 `MCP_FS_ROOT` 这类 env）�
 **只想连现成的服务**（npx 包、别人的 SSE 端点）：不用碰代码，页面【新建服务】
 填 command/args 或 URL 即可，见下一节。
 
-**要自己写一个**：在 `agent_engine/mcp_servers/` 下加一个文件，最小骨架——
+**要自己写一个**：在 `agent_engine/mcp/servers/` 下加一个文件，最小骨架——
 
 ```python
-from agent_engine.mcp_server import run_cli
+from agent_engine.mcp.server import run_cli
 from .common import make_toolbox
 
 SERVER_NAME = "local-mine"
@@ -716,10 +716,10 @@ if __name__ == "__main__":
 先在命令行验证能起来：
 
 ```bash
-python -m agent_engine.mcp_servers.mine
+python -m agent_engine.mcp.servers.mine
 ```
 
-**还要在 `agent_engine/mcp_servers/__init__.py` 的 `BUILTINS` 里登记一条**，
+**还要在 `agent_engine/mcp/servers/__init__.py` 的 `BUILTINS` 里登记一条**，
 否则 `/mcp` 页面的「内置服务」不会出现这张卡片，也没法一键添加。登记后页面
 会用它现算的 `cwd`（项目根目录）和 `env` 建配置，不依赖任何写死的绝对路径。
 
@@ -912,7 +912,7 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 - **`logs/app.jsonl`**：按天轮转的 JSON 行文件（凌晨切分，保留 14 天），事后排障/统计用。每行一条 JSON：
 
 ```json
-{"time": "2026-12-10T12:00:00.123+08:00", "level": "INFO", "logger": "agent_engine.agent",
+{"time": "2026-12-10T12:00:00.123+08:00", "level": "INFO", "logger": "agent_engine.graph.react",
  "message": "LLM 第 1 轮调用完成 (812.3ms)", "request_id": "a1b2c3d4e5f6", "session_id": "s1…",
  "run_id": "8f98c40b…", "task_id": "-", "module": "agent", "lineno": 250, "func": "run_agent",
  "event": "llm_call", "model": "glm-4.7", "iteration": 1, "duration_ms": 812.3,
@@ -1044,10 +1044,10 @@ python manage.py test tests.chat.test_chat.ArchitectureDataTest
 | 改架构图内容 | 只改 `agent_engine/architecture.py`；渲染在 `js/architecture.js` |
 | 改架构图样式 | `css/architecture.css` |
 | 加一套主题 | `app.css` 复制一组变量 + `index.html` 里加一张 `.theme-card` + `settings.js` 的 `THEMES` |
-| 改 A2A 协议行为 | `agent_engine/a2a_protocol.py`（数据结构 / 线格式）与 `chat/a2a_views.py`（端点） |
+| 改 A2A 协议行为 | `agent_engine/a2a/protocol.py`（数据结构 / 线格式）与 `chat/a2a_views.py`（端点） |
 | 改「怎么连我」的说明 | `a2a_protocol.build_connection_guide()`（`/a2a/guide` 与卡片 `documentationUrl` 同源） |
-| 验证外部能否连上 | `python -m agent_engine.a2a_client "现在几点了？"` |
+| 验证外部能否连上 | `python -m agent_engine.a2a.client "现在几点了？"` |
 | 加一个 Skill | `skills/<目录>/SKILL.md`，无需改代码 |
-| 加一个本地 MCP 服务 | 在 `agent_engine/mcp_servers/` 新建模块，在 `mcp_servers/__init__.py` 登记 |
+| 加一个本地 MCP 服务 | 在 `agent_engine/mcp/servers/` 新建模块，在 `mcp_servers/__init__.py` 登记 |
 
 布局断点：`>1180px` 三栏；`900–1180px` 右栏收成抽屉；`<900px` 左栏也收成抽屉。

@@ -12,8 +12,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
-from agent_engine.checkpoint import ResumePoint, make_checkpoint
+import agent_engine.graph.react as agent_mod
+from agent_engine.graph.checkpoint import ResumePoint, make_checkpoint
 
 from tests.engine.test_react import CFG, _Chunk, _Delta, _ToolCall, _client
 

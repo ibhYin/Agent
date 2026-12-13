@@ -1,4 +1,4 @@
-"""上下文裁剪（agent_engine/context.py）的单元测试。
+"""上下文裁剪（agent_engine/memory/context.py）的单元测试。
 
 这个函数错了**不会报错**，只会让模型悄悄少看一段历史，
 所以每条边界都要单独锁住：切点不能切在工具调用中间、
@@ -7,8 +7,8 @@
 import unittest
 from unittest.mock import patch
 
-import agent_engine.agent as agent_mod
-from agent_engine.context import (
+import agent_engine.graph.react as agent_mod
+from agent_engine.memory.context import (
     CUT_RUNG_TURNS,
     MAX_HISTORY_CHARS,
     TOOL_BODY_KEEP_CHARS,

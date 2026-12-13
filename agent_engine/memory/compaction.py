@@ -19,8 +19,8 @@
 """
 import re
 
-from . import config
-from .agent import _make_client
+from .. import config
+from ..graph.react import _make_client
 from .context import _text_length
 
 SUMMARY_OPEN = "<compacted-summary>"

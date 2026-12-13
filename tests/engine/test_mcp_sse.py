@@ -23,8 +23,8 @@ from mcp import Client
 from mcp.client.sse import sse_client
 from mcp.types import TextContent
 
-from agent_engine.mcp_server import build_asgi_app
-from agent_engine.tools import TOOL_REGISTRY
+from agent_engine.mcp.server import build_asgi_app
+from agent_engine.tools.registry import TOOL_REGISTRY
 
 
 def _free_port() -> int:
@@ -102,7 +102,7 @@ class SseServerTest(unittest.IsolatedAsyncioTestCase):
                 result = await client.call_tool("read_file", {"path": "sse_test_tmp.txt"})
             self.assertEqual(text_of(result), "hello sse")
         finally:
-            from agent_engine.tools import WORKSPACE
+            from agent_engine.tools.registry import WORKSPACE
 
             (WORKSPACE / "sse_test_tmp.txt").unlink(missing_ok=True)
 
@@ -168,7 +168,7 @@ class SseTransportFlagTest(unittest.TestCase):
     """不起服务，只验证命令行参数接线：--transport sse 真的走到 serve_sse。"""
 
     def test_default_transport_is_stdio(self):
-        from agent_engine.mcp_server import _build_parser
+        from agent_engine.mcp.server import _build_parser
 
         args = _build_parser().parse_args([])
         self.assertEqual(args.transport, "stdio")
@@ -176,7 +176,7 @@ class SseTransportFlagTest(unittest.TestCase):
         self.assertEqual(args.port, 8022)
 
     def test_sse_transport_parses_host_and_port(self):
-        from agent_engine.mcp_server import _build_parser
+        from agent_engine.mcp.server import _build_parser
 
         args = _build_parser().parse_args(["--transport", "sse", "--port", "9999"])
         self.assertEqual(args.transport, "sse")

@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 from agent_engine.paths import PROJECT_ROOT
-from agent_engine.mcp_client import MCPClient, MCPServerSpec, _describe_error, mcp_tool_name
-from agent_engine.mcp_config import (
+from agent_engine.mcp.client import MCPClient, MCPServerSpec, _describe_error, mcp_tool_name
+from agent_engine.mcp.config import (
     MCPHub,
     load_file_specs,
     load_specs,
@@ -30,7 +30,7 @@ def stdio_self_spec(name: str = "self") -> MCPServerSpec:
         name=name,
         transport="stdio",
         command=sys.executable,
-        args=["-m", "agent_engine.mcp_server"],
+        args=["-m", "agent_engine.mcp.server"],
         cwd=str(PROJECT_ROOT),
     )
 

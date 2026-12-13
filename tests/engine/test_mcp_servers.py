@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_engine.mcp_client import MCPClient, MCPServerSpec
+from agent_engine.mcp.client import MCPClient, MCPServerSpec
 
 from agent_engine.paths import PROJECT_ROOT
 
@@ -38,7 +38,7 @@ class FilesystemServerTest(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         (cls.root / "notes").mkdir()
         (cls.root / "notes" / "a.txt").write_text("hello world\nsecond line\n", encoding="utf-8")
-        cls.client = MCPClient(_stdio("agent_engine.mcp_servers.fs", {"MCP_FS_ROOT": str(cls.root)}), timeout=40)
+        cls.client = MCPClient(_stdio("agent_engine.mcp.servers.fs", {"MCP_FS_ROOT": str(cls.root)}), timeout=40)
         cls.tools = cls.client.connect()
 
     @classmethod
@@ -96,7 +96,7 @@ class SqliteServerTest(unittest.TestCase):
         conn.close()
 
         cls.client = MCPClient(
-            _stdio("agent_engine.mcp_servers.sqlite", {"MCP_SQLITE_DB": str(cls.db)}),
+            _stdio("agent_engine.mcp.servers.sqlite", {"MCP_SQLITE_DB": str(cls.db)}),
             timeout=40,
         )
         cls.tools = cls.client.connect()
@@ -147,7 +147,7 @@ class SqliteServerTest(unittest.TestCase):
 
     def test_missing_db_reports_config(self):
         client = MCPClient(
-            _stdio("agent_engine.mcp_servers.sqlite", {"MCP_SQLITE_DB": "/no/such/file.db"}),
+            _stdio("agent_engine.mcp.servers.sqlite", {"MCP_SQLITE_DB": "/no/such/file.db"}),
             timeout=30,
         )
         try:
