@@ -25,9 +25,9 @@ from chat.models import AgentRun, ChatMessage, ChatSession
 
 def plain_planner(messages, llm_config=None, **kwargs):
     """编排器的桩：不做判断也不规划，直接转给（同样被桩掉的）run_agent。"""
-    from chat import views
+    from chat.views import stream
     kwargs.pop("mode", None)
-    return views.run_agent(messages, llm_config, **kwargs)
+    return stream.run_agent(messages, llm_config, **kwargs)
 
 
 def _plan(phase="confirm", steps=None):
@@ -80,9 +80,9 @@ class OrchestrationModeTest(TestCase):
 
     def test_stream_switches_mode_for_session(self):
         """模式下拉框随消息一起提交：存回会话，下一轮沿用。"""
-        with patch("chat.views.run_planned", plain_planner), \
-                patch("chat.views.run_agent", return_value=iter([{"type": "done", "content": "ok"}])), \
-                patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_planned", plain_planner), \
+                patch("chat.views.stream.run_agent", return_value=iter([{"type": "done", "content": "ok"}])), \
+                patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨", "orchestration": "off"}),
@@ -108,13 +108,13 @@ class EngineSelectionTest(TestCase):
                 calls.append((source, kwargs.get("mode"), kwargs.get("resume")))
                 return iter(events)
             return run
-        return patch("chat.views.run_planned", stub("planned")), \
-            patch("chat.views.run_agent", stub("plain"))
+        return patch("chat.views.stream.run_planned", stub("planned")), \
+            patch("chat.views.stream.run_agent", stub("plain"))
 
     def _stream(self, **extra):
         calls = []
         pl, ag = self._engine([{"type": "done", "content": "ok"}], calls)
-        with pl, ag, patch("chat.views.MCPHub"):
+        with pl, ag, patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨", **extra}),
@@ -135,7 +135,7 @@ class EngineSelectionTest(TestCase):
                                             "awaiting": None, "plan": None})
         calls = []
         pl, ag = self._engine([{"type": "done", "content": "续上了"}], calls)
-        with pl, ag, patch("chat.views.MCPHub"):
+        with pl, ag, patch("chat.views.stream.MCPHub"):
             _drain(self.client.post("/chat/runs/resume",
                                     data=json.dumps({"run_id": "r1"}),
                                     content_type="application/json"))
@@ -151,7 +151,7 @@ class EngineSelectionTest(TestCase):
                                             "awaiting": None, "plan": _plan("execute")})
         calls = []
         pl, ag = self._engine([{"type": "done", "content": "好了"}], calls)
-        with pl, ag, patch("chat.views.MCPHub"):
+        with pl, ag, patch("chat.views.stream.MCPHub"):
             _drain(self.client.post("/chat/runs/resume",
                                     data=json.dumps({"run_id": "r1"}),
                                     content_type="application/json"))
@@ -163,8 +163,8 @@ class EngineSelectionTest(TestCase):
 class PlanStreamTest(TestCase):
     def _stream_to_confirm(self):
         plan = _plan()
-        with patch("chat.views.run_planned", return_value=iter(_paused_events(plan))), \
-                patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_planned", return_value=iter(_paused_events(plan))), \
+                patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "帮我做事",
@@ -197,9 +197,9 @@ class PlanStreamTest(TestCase):
         self.assertFalse(resp["awaiting_plan"])
 
     def test_plain_run_is_not_marked_awaiting(self):
-        with patch("chat.views.run_planned", plain_planner), \
-                patch("chat.views.run_agent", return_value=iter([{"type": "done", "content": "ok"}])), \
-                patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_planned", plain_planner), \
+                patch("chat.views.stream.run_agent", return_value=iter([{"type": "done", "content": "ok"}])), \
+                patch("chat.views.stream.MCPHub"):
             _drain(self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨"}),
@@ -223,8 +223,8 @@ class PlanConfirmTest(TestCase):
         def planner(*args, **kwargs):
             calls.append(kwargs)
             return iter(events or [{"type": "done", "content": "做完了"}])
-        with patch("chat.views.run_planned", planner), patch("chat.views.run_agent"), \
-                patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_planned", planner), patch("chat.views.stream.run_agent"), \
+                patch("chat.views.stream.MCPHub"):
             resp = self.client.post("/chat/runs/plan-confirm",
                                     data=json.dumps({"run_id": "r1", **body}),
                                     content_type="application/json")
@@ -288,7 +288,7 @@ class PlanConfirmTest(TestCase):
         self.assertEqual(self._confirm({"approved": True})[0].status_code, 409)
 
     def test_unknown_run_is_404(self):
-        with patch("chat.views.run_planned"), patch("chat.views.run_agent"):
+        with patch("chat.views.stream.run_planned"), patch("chat.views.stream.run_agent"):
             resp = self.client.post("/chat/runs/plan-confirm",
                                     data=json.dumps({"run_id": "nope", "approved": True}),
                                     content_type="application/json")

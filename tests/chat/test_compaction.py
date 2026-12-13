@@ -215,9 +215,9 @@ class ChatStreamCompactionTest(TestCase):
             captured["messages"] = messages
             yield {"type": "done", "content": "ok"}
 
-        with patch("chat.views.run_agent", side_effect=fake_agent), \
-                patch("chat.views.run_planned", plain_planner), \
-                patch("chat.views.MCPHub") as fake_hub:
+        with patch("chat.views.stream.run_agent", side_effect=fake_agent), \
+                patch("chat.views.stream.run_planned", plain_planner), \
+                patch("chat.views.stream.MCPHub") as fake_hub:
             fake_hub.return_value = fake_hub
             resp = self.client.post(
                 "/chat/stream",

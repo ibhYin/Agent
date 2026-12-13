@@ -279,8 +279,8 @@ class ViewsLoggingTest(TestCase):
                     "worker 探针", extra={"marker": probe})
             yield from events
 
-        with patch("chat.views.run_agent") as fake_agent, \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent") as fake_agent, \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             fake_agent.return_value = gen()
             resp = self.client.post(
                 "/chat/stream",
@@ -367,7 +367,7 @@ class ApprovalLoggingTest(TestCase):
         update_log_context(request_id="", session_id="", run_id="", task_id="")
 
     def _decide(self, approved):
-        from chat import views as views_module
+        from chat.views import stream as views_module
         from agent_engine.approvals import ApprovalCoordinator
 
         coordinator = ApprovalCoordinator()

@@ -15,7 +15,7 @@ from django.utils import timezone
 from agent_engine.tools.digest import tool_digest
 
 from chat.models import MCPServerConfig
-from chat.views import _digest_state
+from chat.views.mcp import _digest_state
 
 
 def _tool(name, desc="正常描述", params=None):
@@ -83,11 +83,11 @@ class ConfirmEndpointTest(TestCase):
             def boom(*a, **k):
                 return type("C", (), {"connect": lambda self: (_ for _ in ()).throw(IOError("连不上")),
                                       "close": lambda self: None})()
-            return patch("chat.views.MCPClient", side_effect=boom)
+            return patch("chat.views.mcp.MCPClient", side_effect=boom)
         client = type("C", (), {"connect": lambda self: tools if tools is not None else self.tools,
                                 "close": lambda self: None})()
         client.tools = self.tools
-        return patch("chat.views.MCPClient", return_value=client)
+        return patch("chat.views.mcp.MCPClient", return_value=client)
 
     def test_confirm_writes_digest(self):
         with self._patch_connect():

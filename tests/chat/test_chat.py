@@ -16,6 +16,7 @@ from django.test import TestCase
 from agent_engine import architecture
 from agent_engine.paths import PROJECT_ROOT
 from chat import disconnect, views
+from chat.views import stream
 from chat.models import ChatMessage, ChatSession, MCPServerConfig
 
 
@@ -94,8 +95,8 @@ class ChatStreamSessionTest(TestCase):
     """chat_stream 首次收到消息时应自动建会话，并用这条消息做标题。"""
 
     def _post_stream(self, payload):
-        with patch("chat.views.run_agent") as fake_agent, \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub") as fake_hub:
+        with patch("chat.views.stream.run_agent") as fake_agent, \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub") as fake_hub:
             fake_agent.return_value = iter([{"type": "done", "content": "ok"}])
             fake_hub.return_value = fake_hub
             resp = self.client.post(
@@ -167,20 +168,20 @@ class ChatStreamDisconnectTest(TestCase):
             content_type="application/json",
         )
         captured = {}
-        real_class = views.StreamingHttpResponse
+        real_class = stream.StreamingHttpResponse
 
         class Capture(real_class):
             def __init__(self, streaming_content, *args, **kwargs):
                 captured["gen"] = streaming_content
                 super().__init__(streaming_content, *args, **kwargs)
 
-        with patch("chat.views.StreamingHttpResponse", Capture):
+        with patch("chat.views.stream.StreamingHttpResponse", Capture):
             views.chat_stream(request)
         return captured["gen"]
 
     def _post_stream(self):
-        with patch("chat.views.run_agent") as fake_agent, \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent") as fake_agent, \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             fake_agent.return_value = iter([{"type": "done", "content": "ok"}])
             resp = self.client.post(
                 "/chat/stream",
@@ -208,8 +209,8 @@ class ChatStreamDisconnectTest(TestCase):
             time.sleep(2.5)  # 比心跳间隔长：期间应当写出心跳
             yield {"type": "done", "content": "开头"}
 
-        with patch("chat.views.run_agent", slow_agent), \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent", slow_agent), \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨"}),
@@ -235,8 +236,8 @@ class ChatStreamDisconnectTest(TestCase):
             seen["woke"] = True
             yield {"type": "cancelled", "content": "半句"}
 
-        with patch("chat.views.run_agent", agent), \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent", agent), \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨"}),
@@ -264,8 +265,8 @@ class ChatStreamDisconnectTest(TestCase):
             yield {"type": "message", "message": {"role": "tool", "tool_call_id": "c2", "content": "（已取消：该工具未执行）"}}
             yield {"type": "cancelled", "content": ""}
 
-        with patch("chat.views.run_agent", agent), \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent", agent), \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             stream = self._open_stream()
             for chunk in stream:
                 if '"tool_call_id": "c1"' in chunk:
@@ -285,8 +286,8 @@ class ChatStreamDisconnectTest(TestCase):
             yield {"type": "text_delta", "content": "x"}
             raise RuntimeError("炸了")
 
-        with patch("chat.views.run_agent", boom), \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent", boom), \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             resp = self.client.post(
                 "/chat/stream",
                 data=json.dumps({"session_id": "s1", "message": "嗨"}),
@@ -368,8 +369,8 @@ class SessionMigrationBackfillTest(TestCase):
         ChatMessage.objects.create(
             session_id="legacy", role="user", payload={"role": "user", "content": "旧消息"}
         )
-        with patch("chat.views.run_agent") as fake_agent, \
-                patch("chat.views.run_planned", plain_planner), patch("chat.views.MCPHub"):
+        with patch("chat.views.stream.run_agent") as fake_agent, \
+                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
             fake_agent.return_value = iter([{"type": "done", "content": "ok"}])
             resp = self.client.post(
                 "/chat/stream",

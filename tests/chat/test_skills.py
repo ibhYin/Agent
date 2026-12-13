@@ -92,8 +92,8 @@ class SlashInvocationStreamTest(TestCase):
     def test_off_skill_short_circuits_without_llm(self):
         slug = self._first_skill_slug()
         SkillMode.set_mode(slug, "off")
-        with patch("chat.views.run_agent") as mocked, \
-                patch("chat.views.run_planned", plain_planner):
+        with patch("chat.views.stream.run_agent") as mocked, \
+                patch("chat.views.stream.run_planned", plain_planner):
             resp = self._create_session_and_send(f"/{slug} 查数据")
         mocked.assert_not_called()  # 停用技能不能调 LLM
         self.assertIn("已停用", self._done_content(resp))
@@ -114,8 +114,8 @@ class SlashInvocationStreamTest(TestCase):
             captured["last_user"] = messages[-1]
             yield {"type": "done", "content": "ok"}
 
-        with patch("chat.views.run_agent", side_effect=fake_run_agent), \
-                patch("chat.views.run_planned", plain_planner):
+        with patch("chat.views.stream.run_agent", side_effect=fake_run_agent), \
+                patch("chat.views.stream.run_planned", plain_planner):
             self._create_session_and_send(f"/{slug} 查数据")
         # 发给模型的是展开版（含技能正文），落库的是原文
         self.assertIn("显式调用", captured["last_user"]["content"])
@@ -130,7 +130,7 @@ class SlashInvocationStreamTest(TestCase):
             captured["last_user"] = messages[-1]
             yield {"type": "done", "content": "ok"}
 
-        with patch("chat.views.run_agent", side_effect=fake_run_agent), \
-                patch("chat.views.run_planned", plain_planner):
+        with patch("chat.views.stream.run_agent", side_effect=fake_run_agent), \
+                patch("chat.views.stream.run_planned", plain_planner):
             self._create_session_and_send("/usr/bin/python 是什么")
         self.assertEqual(captured["last_user"]["content"], "/usr/bin/python 是什么")
