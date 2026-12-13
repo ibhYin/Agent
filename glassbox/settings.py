@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -41,6 +42,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'chat.middleware.RequestLoggingMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -126,3 +128,57 @@ STATIC_URL = 'static/'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+# Logging
+# 结构化日志：控制台人类可读（开发实时看），logs/app.jsonl 按天轮转 JSON
+# （事后排障用，保留 14 天）。关联 ID 与脱敏的实现在 glassbox/logging_kit.py。
+# 级别归属：ERROR=异常/失败，WARNING=重试/取消/审批拒绝，INFO=请求/LLM/工具/耗时，
+# DEBUG=事件明细与截断预览。用 LOG_LEVEL 环境变量整体调档。
+
+LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
+
+LOG_DIR = BASE_DIR / 'logs'
+LOG_DIR.mkdir(exist_ok=True)
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'context': {'()': 'glassbox.logging_kit.ContextFilter'},
+        'scrub': {'()': 'glassbox.logging_kit.SecretScrubFilter'},
+    },
+    'formatters': {
+        # 控制台：带关联 ID 的人类可读行（四个 ID 缺失时显示 "-"）
+        'console': {
+            'format': '{asctime} {levelname} [{name}] {request_id}/{session_id}/{run_id}/{task_id} {message}',
+            'style': '{',
+            'datefmt': '%m-%d %H:%M:%S',
+        },
+        'json': {'()': 'glassbox.logging_kit.JsonFormatter'},
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'stream': 'ext://sys.stdout',
+            'filters': ['context', 'scrub'],
+            'formatter': 'console',
+        },
+        'file': {
+            'class': 'logging.handlers.TimedRotatingFileHandler',
+            'filename': str(LOG_DIR / 'app.jsonl'),
+            'when': 'midnight',
+            'backupCount': 14,
+            'encoding': 'utf-8',
+            'delay': True,
+            'filters': ['context', 'scrub'],
+            'formatter': 'json',
+        },
+    },
+    'root': {'handlers': ['console', 'file'], 'level': LOG_LEVEL},
+    'loggers': {
+        # runserver 自带的逐请求行（"GET / 200"）与中间件请求日志重复，压掉它；
+        # 真正的 WARNING 及以上仍会传播到 root 落盘
+        'django.server': {'level': 'WARNING'},
+    },
+}

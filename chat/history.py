@@ -10,10 +10,14 @@
 
 两者叠加，模型侧看到的永远是有界的，而数据库侧永远是完整的。
 """
+import logging
+
 from agent_engine.compaction import build_summary
 from agent_engine.context import MAX_HISTORY_CHARS, _text_length, keep_recent
 
 from .models import ChatCompaction, ChatMessage
+
+logger = logging.getLogger(__name__)
 
 # 压缩不是"刚好压到上限"，是"一路压到这里再停手"。
 # 压到刚好等于上限的话，下一轮一涨就又超了，等于每轮都多花一次请求——
@@ -29,6 +33,11 @@ def load_for_model(session_id: str) -> list[dict]:
     compaction = ChatCompaction.latest(session_id)
     rows = _rows(session_id, after=compaction.covers_until if compaction else None)
     payloads = [row.payload for row in rows]
+
+    # DEBUG 级：只有条数不记内容（正文在数据库里，日志不带）
+    logger.debug("历史读取: %d 条消息", len(payloads),
+                 extra={"event": "history_loaded", "message_count": len(payloads),
+                        "compacted": bool(compaction and compaction.summary)})
 
     if compaction and compaction.summary:
         return [{"role": "user", "content": compaction.summary}] + payloads

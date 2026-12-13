@@ -25,6 +25,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 import agent_engine.a2a_protocol as proto
 from agent_engine.mcp_config import MCPHub
+from glassbox.logging_kit import update_log_context
 
 from .crypto import decrypt_secret
 from .history import load_for_model, maybe_compact
@@ -175,6 +176,10 @@ def _runner_for(session_id: str) -> TaskRunner:
                 specs=specs if specs is not None else [],
                 timeout=15.0),
             on_persist=_persist_factory(session_id),
+            # 后台执行线程的日志关联：任务开始时把 task_id/context_id 写进
+            # 日志上下文。后台日志不带 HTTP 的 request_id（任务活得比请求久）
+            log_context_setup=lambda task: update_log_context(
+                task_id=task.task_id, session_id=task.context_id),
         )
         _RUNNERS[session_id] = runner
     return runner
@@ -312,6 +317,11 @@ def a2a_endpoint(request):
             ))
         return JsonResponse(proto.rpc_error(
             request_id, proto.ERROR_METHOD_NOT_FOUND, f"不支持的方法：{method}"))
+
+    # 请求级日志：只记方法与 JSON-RPC id，不记 params（里面是消息正文）
+    logger.info("A2A 请求 %s", canonical,
+                extra={"event": "a2a_request", "rpc_method": canonical,
+                       "rpc_id": str(request_id)})
 
     try:
         if canonical == "SendMessage":
@@ -526,6 +536,12 @@ def _handle_send(request_id, params: dict, streaming: bool):
     task, prepared, error = _prepare_task(request_id, params)
     if error:
         return JsonResponse(error)
+
+    # 任务级关联 ID：本请求线程（含后续续写/取消）与 runner 线程（经
+    # log_context_setup）都带 task_id/session_id
+    update_log_context(task_id=task.task_id, session_id=task.context_id)
+    logger.info("A2A 任务开始（%s）", prepared.get("mode") or "new",
+                extra={"event": "a2a_task_started", "task_id": task.task_id})
 
     runner = _runner_for(task.context_id)
     # runner 按会话缓存，但 LLM 配置可能在【设置】里改过：每次发送都刷新，

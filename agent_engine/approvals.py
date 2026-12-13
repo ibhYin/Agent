@@ -82,6 +82,11 @@ class ApprovalCoordinator:
         # decision 为 None（超时/流中止）同样按拒绝算
         return approval
 
+    def peek(self, token: str) -> ToolApproval | None:
+        """只读查看一次待确认调用（approve 端点打日志用），不改变任何状态。"""
+        with self._cond:
+            return self._pending.get(token)
+
     def resolve(self, token: str, approved: bool) -> bool:
         """写入决策并唤醒等待者。token 不存在（已处理/已超时）返回 False。"""
         with self._cond:

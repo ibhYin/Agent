@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 
 from mcp import Client
@@ -175,9 +176,24 @@ class MCPClient:
         """调用远程工具，返回 (结果文本, 是否失败)。异常一律转文本，绝不外抛。"""
         if self._client is None:
             return f"MCP 服务 {self.spec.name} 未连接", True
+        started = time.perf_counter()
         try:
-            return self._call_in_loop(self._do_call_tool(tool_name, arguments))
+            text, failed = self._call_in_loop(self._do_call_tool(tool_name, arguments))
+            # 只记工具名与耗时；参数与结果内容属于业务数据，不进日志
+            logger.info("MCP 工具 %s.%s 完成 (%.1fms)%s", self.spec.name, tool_name,
+                        (time.perf_counter() - started) * 1000,
+                        "（服务端报错）" if failed else "",
+                        extra={"event": "mcp_call", "server": self.spec.name,
+                               "tool": tool_name, "status": "error" if failed else "ok",
+                               "duration_ms": round((time.perf_counter() - started) * 1000, 1)})
+            return text, failed
         except Exception as e:  # 超时、断线、服务崩溃都走这里
+            logger.warning("MCP 工具 %s.%s 调用失败 (%.1fms): %s", self.spec.name,
+                           tool_name, (time.perf_counter() - started) * 1000,
+                           type(e).__name__,
+                           extra={"event": "mcp_call", "server": self.spec.name,
+                                  "tool": tool_name, "status": "exception",
+                                  "duration_ms": round((time.perf_counter() - started) * 1000, 1)})
             return f"MCP 服务 {self.spec.name} 调用失败：{type(e).__name__}: {e}", True
 
     def close(self) -> None:

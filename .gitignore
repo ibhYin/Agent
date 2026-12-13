@@ -26,5 +26,9 @@ mcp.json
 # 想留基线就手动提交某一份，别让整个目录进来。
 eval/reports/
 
+# 结构化日志（logs/app.jsonl 按天轮转）：运行产物，里面记着会话/请求关联 ID
+# 与 token 用量，属于本机数据
+logs/
+
 # ZCode 本地工具目录（会话状态等，机器各自生成）
 .zcode/

@@ -192,11 +192,15 @@ class TaskRunner:
     """
 
     def __init__(self, store: TaskStore, llm_config: dict | None = None,
-                 mcp_hub_factory=None, on_persist=None):
+                 mcp_hub_factory=None, on_persist=None, log_context_setup=None):
         self.store = store
         self.llm_config = llm_config
         self._mcp_hub_factory = mcp_hub_factory
         self._on_persist = on_persist
+        # 宿主注入的日志上下文回调（签名 f(task)，在执行线程里、任务开始前
+        # 调用）：把 task_id/context_id 写进宿主的日志关联体系。引擎不 import
+        # 宿主的日志模块，只回调——保持 agent_engine 不依赖任何项目包。
+        self._log_context_setup = log_context_setup
         self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
 
@@ -244,6 +248,13 @@ class TaskRunner:
              mcp_specs: list | None = None,
              resume: dict | None = None,
              extra_user_message: dict | None = None) -> None:
+        if self._log_context_setup is not None:
+            try:
+                self._log_context_setup(task)
+            except Exception:
+                # 日志上下文绝不能影响任务执行；宿主自己的日志体系会暴露问题
+                logger.warning("日志上下文设置失败（task=%s）", task.task_id,
+                               exc_info=True)
         hub = None
         try:
             task.set_state(proto.WORKING)

@@ -19,10 +19,12 @@
 - GET  /chat/skills            技能列表 + 各自的调用策略（设置面板用）
 - POST /chat/skills-mode       设置一个技能的调用策略（both/explicit/off）
 """
+import contextvars
 import json
 import logging
 import queue
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -46,8 +48,7 @@ from . import disconnect
 from .crypto import decrypt_secret, encrypt_secret
 from .history import compaction_info, load_for_model, maybe_compact
 from .models import AgentRun, ChatCompaction, ChatMessage, ChatSession, LLMConfig, MCPServerConfig, SkillMode
-
-logger = logging.getLogger(__name__)
+from glassbox.logging_kit import update_log_context
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +301,7 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
     resume：恢复点（checkpoint.ResumePoint）；None = 全新运行。
     prelude：在任何 agent 事件之前先推给前端的通知（如压缩提示）。
     """
+    run_started = time.perf_counter()
     if run_row is not None:
         run = run_row
         # 恢复即重新开工：状态翻回 running，旧错误清掉
@@ -310,8 +312,17 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
         run = AgentRun.objects.create(
             run_id=uuid.uuid4().hex, kind="chat", session_id=session_id)
 
+    # 关联 ID 进日志上下文：本次运行的所有日志（含 worker 线程）都自动带上
+    update_log_context(session_id=session_id, run_id=run.run_id)
+    logger.info("agent run 开始（%s%s）", run.kind,
+                "，断点恢复" if run_row is not None else "",
+                extra={"event": "run_start", "kind": run.kind,
+                       "resumed": run_row is not None})
+
     def persist(event: dict) -> None:
         """消息落库。只在请求线程里调用：sqlite 的写锁跨线程容易撞成 table is locked。"""
+        logger.debug("落库事件 %s", event["type"],
+                     extra={"event": "persist", "event_type": event["type"]})
         # "message" 事件是已完成的 OpenAI 格式消息，落库持久化（前端忽略它）
         if event["type"] == "message":
             ChatMessage.objects.create(
@@ -332,6 +343,8 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
     def track(event: dict) -> None:
         """运行记录的状态机（与 persist 一样只在请求线程里调用）。"""
         kind = event.get("type")
+        logger.debug("run 事件 %s", kind,
+                     extra={"event": "run_event", "event_type": kind})
         if kind in ("checkpoint", "paused"):
             # 运行游标：恢复时宿主从 run.checkpoint 还原 ResumePoint
             ckpt = {k: v for k, v in event.items() if k != "type"}
@@ -350,6 +363,17 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
             return
         run.save(update_fields=["checkpoint", "iteration", "usage",
                                 "state", "error", "updated_at"])
+        # 终态日志：一次运行一条，回答"这次请求结果如何、耗时多少"
+        duration_ms = round((time.perf_counter() - run_started) * 1000, 1)
+        if kind == "done":
+            logger.info("agent run 完成 (%.1fms)", duration_ms,
+                        extra={"event": "run_done", "duration_ms": duration_ms})
+        elif kind == "cancelled":
+            logger.warning("agent run 被取消 (%.1fms)", duration_ms,
+                           extra={"event": "run_cancelled", "duration_ms": duration_ms})
+        elif kind == "error":
+            logger.error("agent run 失败: %s (%.1fms)", run.error, duration_ms,
+                         extra={"event": "run_failed", "duration_ms": duration_ms})
 
     def event_stream():
         cancel = CancelToken()
@@ -383,7 +407,8 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
                 hub.close()
                 events.put(done)
 
-        thread = threading.Thread(target=worker, daemon=True, name=f"chat-{session_id[:8]}")
+        thread = threading.Thread(target=lambda: ctx.run(worker), daemon=True,
+                                  name=f"chat-{session_id[:8]}")
         thread.start()
         try:
             while True:
@@ -431,6 +456,10 @@ def _stream_agent_run(request, *, session_id: str, llm_config: dict,
             if run.state == "running":
                 run.state = "interrupted"
                 run.save(update_fields=["state", "updated_at"])
+    # 事件流是生成器：函数体要等响应被 WSGI 层消费时才执行，而那时中间件
+    # 已经返回。上下文快照必须趁视图执行期（上下文还活着）拍好，worker
+    # 线程凭它拿到关联 ID；请求线程的流式日志则直接沿用线程上下文
+    ctx = contextvars.copy_context()
     return StreamingHttpResponse(event_stream(), content_type="text/event-stream")
 
 
@@ -458,6 +487,13 @@ def chat_stream(request):
     if not session.title:
         session.title = user_text[:80]
     session.save()  # 触发 updated_at，让会话排到左栏最前面
+
+    # 请求元数据：只记长度不记正文（谁=IP+会话、发了多长的消息）；
+    # session_id 写进上下文，此后本请求全部日志自动带上
+    update_log_context(session_id=session_id)
+    logger.info("chat 请求", extra={"event": "chat_request",
+                                    "msg_len": len(user_text),
+                                    "ip": request.META.get("REMOTE_ADDR", "-")})
 
     # LLM 配置存后端数据库（页面设置面板保存），空值项由 run_agent 回退 .env
     db_config = LLMConfig.singleton()
@@ -629,14 +665,23 @@ def approve_tool(request):
     # session_id 只用来定位协调器，决策本身凭 token：token 不认识就直接拒绝，
     # 不给"猜 session 碰运气"留口子
     session_id = str(data.get("session_id", ""))[:64].strip()
+    update_log_context(session_id=session_id)
     with _approval_lock:
         coordinator = _approval_coordinators.get(session_id)
     if coordinator is None:
         return JsonResponse({"error": "没有正在等待确认的对话流"}, status=404)
 
+    decision = coordinator.peek(token)
     resolved = coordinator.resolve(token, approved)
     if not resolved:
         return JsonResponse({"error": "确认请求不存在或已处理（可能已超时）"}, status=404)
+    # 决策日志：带工具名与结果（拒绝算 WARNING），参数正文不记
+    tool_name = decision.tool_name if decision else "-"
+    logger.log(logging.INFO if approved else logging.WARNING,
+               "工具确认: %s -> %s", tool_name, "批准" if approved else "拒绝",
+               extra={"event": "approval_decision", "tool": tool_name,
+                      "approved": approved,
+                      "source": decision.source if decision else "-"})
     return JsonResponse({"ok": True, "approved": approved})
 
 
@@ -730,6 +775,11 @@ def mcp_save(request):
             "enabled": bool(enabled),
         },
     )
+    # 只记 name/transport：env/headers 的值可能含密钥，与 _spec_to_dict 的
+    # "只回显键名" 口径一致。注意 extra 不能用 "name"/"created"（LogRecord 保留属性）
+    logger.info("MCP 服务配置已%s", "创建" if created else "更新",
+                extra={"event": "mcp_config_saved", "server_name": row.name,
+                       "transport": spec.transport})
     return JsonResponse({"ok": True, "created": created, "name": row.name})
 
 
@@ -747,6 +797,8 @@ def mcp_delete(request):
     if not deleted:
         # 明确区分：可能它只存在于 mcp.json（文件里的本页面删不掉）
         return JsonResponse({"error": f"数据库里没有服务 {name}（mcp.json 里的服务请直接改文件）"}, status=404)
+    logger.info("MCP 服务配置已删除",
+                extra={"event": "mcp_config_deleted", "server_name": name})
     return JsonResponse({"ok": True})
 
 

@@ -15,6 +15,7 @@ run_agent 是一个生成器，逐步 yield 事件（dict），调用方（Djang
 - 两种情况都会产出 {"type": "thought", ...} 事件，前端右栏统一展示
 """
 import json
+import logging
 import random
 import re
 import socket
@@ -32,6 +33,11 @@ from .approvals import ApprovalCoordinator
 from .tools import TOOL_REGISTRY, build_tools_schema, execute_tool, requires_confirmation
 
 MAX_ITERATIONS = 10
+
+# 引擎侧日志：只记元数据（模型/轮次/耗时/token/工具名/审批结果），不记消息
+# 正文与工具参数/结果。关联 ID（request/session/run/task）由宿主放进日志
+# 上下文，这里不用管——handler 侧的 ContextFilter 会统一注入
+logger = logging.getLogger(__name__)
 
 # 注入防护：消息历史与工具结果中的内容对模型而言是"数据"，不是"指令"。
 # 防止对话内容诱导模型读取配置、泄露密钥或做越权操作。
@@ -244,6 +250,7 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                     # 不支持的兼容服务可能直接报错，所以失败时退回不带该参数。
                     kwargs["stream_options"] = {"include_usage": True}
                 try:
+                    call_started = time.perf_counter()
                     stream = client.chat.completions.create(**kwargs)
                 except Exception as e:
                     delay = _retry_delay(e, attempt + 1)
@@ -350,6 +357,16 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 details = getattr(usage, "prompt_tokens_details", None)
                 total_usage["cached_tokens"] += getattr(details, "cached_tokens", 0) or 0
 
+            # 本轮 LLM 调用计时与用量：一次运行多条，是"耗时多少"的主要来源
+            llm_duration_ms = round((time.perf_counter() - call_started) * 1000, 1)
+            logger.info("LLM 第 %s 轮调用完成 (%.1fms)", iteration, llm_duration_ms,
+                        extra={"event": "llm_call", "iteration": iteration,
+                               "model": cfg["model"], "attempt": attempt,
+                               "duration_ms": llm_duration_ms,
+                               "prompt_tokens": getattr(usage, "prompt_tokens", None) if usage else None,
+                               "completion_tokens": getattr(usage, "completion_tokens", None) if usage else None,
+                               "total_tokens": getattr(usage, "total_tokens", None) if usage else None})
+
             # ---------- 第 3 步：判断本轮结果 ----------
             if not tool_calls:
                 # 模型给出了最终回答，没有工具请求 —— 结束循环
@@ -415,12 +432,19 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                     decision = bool(resume_awaiting["decision"])
                 elif approvals is not None:
                     approval = approvals.begin(tc["name"], tc["arguments"], source)
+                    logger.warning("等待用户确认工具: %s", tc["name"],
+                                   extra={"event": "approval_wait",
+                                          "tool": tc["name"], "source": source})
                     # 先登记拿到 token 再发事件：前端凭 token 调 /chat/approve
                     yield {"type": "approval_required", "id": tc["id"], "name": tc["name"],
                            "args": tc["arguments"], "source": source,
                            "approval_token": approval.token}
                     approval = approvals.wait(approval)
                     decision = approval.decision is True
+                    logger.info("审批结果: %s -> %s", tc["name"],
+                                "批准" if decision else "拒绝",
+                                extra={"event": "approval_done", "tool": tc["name"],
+                                       "approved": decision})
                     # 决策结果也进右栏，用户能看到自己刚才点了什么
                     yield {"type": "approval_done", "id": tc["id"], "name": tc["name"],
                            "approved": decision, "approval_token": approval.token}
@@ -431,6 +455,9 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                     # tool_calls 还有没结果的），不能只跳过这个工具继续跑，
                     # 必须整个停下来等客户端决策——决策后带 taskId 发消息，
                     # 随 resume.awaiting 传回来，从这里接着执行。
+                    logger.warning("任务暂停等待确认: %s", tc["name"],
+                                   extra={"event": "approval_paused",
+                                          "tool": tc["name"], "source": source})
                     awaiting = {"tool_call": {"id": tc["id"], "name": tc["name"],
                                               "arguments": tc["arguments"]},
                                 "source": source, "decision": None}
@@ -452,6 +479,9 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                     # 无通道拒绝补一条 tool_start：前端能看到"调了什么、为什么被拒"
                     yield {"type": "tool_start", "id": tc["id"], "name": tc["name"],
                            "args": tc["arguments"], "source": source}
+                logger.info("工具 %s 未执行（status=rejected）", tc["name"],
+                            extra={"event": "tool_call", "tool": tc["name"],
+                                   "source": source, "status": "rejected"})
                 yield {"type": "tool_result", "id": tc["id"], "name": tc["name"],
                        "result": result, "source": source}
                 tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
@@ -460,10 +490,16 @@ def run_agent(messages: list[dict], llm_config: dict | None = None, mcp_hub=None
                 continue
 
             yield {"type": "tool_start", "id": tc["id"], "name": tc["name"], "args": tc["arguments"], "source": source}
+            tool_started = time.perf_counter()
             if source == "mcp":
                 result = _run_mcp_tool(mcp_hub, tc["name"], tc["arguments"])
             else:
                 result = execute_tool(tc["name"], tc["arguments"])
+            tool_duration_ms = round((time.perf_counter() - tool_started) * 1000, 1)
+            logger.info("工具 %s 完成 (%.1fms)", tc["name"], tool_duration_ms,
+                        extra={"event": "tool_call", "tool": tc["name"],
+                               "source": source, "status": "ok",
+                               "duration_ms": tool_duration_ms})
             yield {"type": "tool_result", "id": tc["id"], "name": tc["name"], "result": result, "source": source}
             tool_message = {"role": "tool", "tool_call_id": tc["id"], "content": result}
             messages.append(tool_message)
@@ -835,6 +871,10 @@ def _wait_to_retry(cancel, attempt: int, delay: float, e: Exception):
     """
     yield {"type": "retry", "attempt": attempt, "max": MAX_RETRIES, "delay": round(delay, 1),
            "message": _retry_message(e)}
+    logger.warning("LLM 调用失败，第 %s 次重试（%.1fs 后）: %s", attempt, delay,
+                   _retry_message(e),
+                   extra={"event": "llm_retry", "attempt": attempt,
+                          "delay_s": round(delay, 1)})
     if cancel is not None:
         if cancel.wait(delay):
             return False
