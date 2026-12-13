@@ -6,7 +6,7 @@
    顺序/并行执行、重规划及上限、取消
 
 模型调用分两种，桩要分别应对：
-- 流式（run_agent 内部）：tests_react._client 的 rounds
+- 流式（run_agent 内部）：test_react._client 的 rounds
 - 不流式（判断/规划/重规划/汇总）：_ask_client 返回的 create(stream=False)
 """
 import json
@@ -20,7 +20,7 @@ import agent_engine.agent as agent_mod
 import agent_engine.planner as planner_mod
 from agent_engine.checkpoint import ResumePoint
 
-from .tests_react import CFG, _Chunk, _Delta, _ToolCall, _client
+from tests.engine.test_react import CFG, _Chunk, _Delta, _ToolCall, _client
 
 
 def _tool_round(*calls, thought=None):

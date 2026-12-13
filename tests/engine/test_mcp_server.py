@@ -6,14 +6,13 @@
    这一步能抓到 stdout 被日志污染、模块导入失败这类只有真进程才暴露的问题
 
 跑法：
-    python -m unittest agent_engine.tests_mcp_server -v
+    python -m unittest tests.engine.test_mcp_server -v
 
 故意不 import Django：这个入口要能在没有 Django 的环境里独立运行。
 """
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
@@ -22,7 +21,7 @@ from mcp.types import TextContent
 from agent_engine.mcp_server import build_server
 from agent_engine.tools import TOOL_REGISTRY
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from agent_engine.paths import PROJECT_ROOT
 # 工具沙箱目录（.gitignore 已忽略）；测试写入后自己清理
 WORKSPACE = PROJECT_ROOT / "workspace"
 
@@ -98,6 +97,26 @@ class NoDjangoDependencyTest(unittest.TestCase):
         code = (
             "import sys; import agent_engine.mcp_server; "
             "assert 'django' not in sys.modules, '意外 import 了 Django'; "
+            "print('ok')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_server_import_does_not_load_dotenv(self):
+        """独立 MCP 进程不该拿到 .env 里的 API Key：导入链不能经过 dotenv。
+
+        config.py 在 import 时读 .env，所以项目根目录不能定义在那里
+        （见 agent_engine/paths.py）。
+        """
+        code = (
+            "import sys; import agent_engine.mcp_server; "
+            "assert 'dotenv' not in sys.modules, 'MCP 服务端 import 了 dotenv'; "
             "print('ok')"
         )
         proc = subprocess.run(

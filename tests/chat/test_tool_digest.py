@@ -14,8 +14,8 @@ from django.utils import timezone
 
 from agent_engine.tool_digest import tool_digest
 
-from .models import MCPServerConfig
-from .views import _digest_state
+from chat.models import MCPServerConfig
+from chat.views import _digest_state
 
 
 def _tool(name, desc="正常描述", params=None):

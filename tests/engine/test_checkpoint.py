@@ -15,7 +15,7 @@ from unittest.mock import patch
 import agent_engine.agent as agent_mod
 from agent_engine.checkpoint import ResumePoint, make_checkpoint
 
-from .tests_react import CFG, _Chunk, _Delta, _ToolCall, _client
+from tests.engine.test_react import CFG, _Chunk, _Delta, _ToolCall, _client
 
 
 def _tool_round(*calls):

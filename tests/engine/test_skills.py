@@ -13,7 +13,7 @@ from unittest.mock import patch
 import agent_engine.agent as agent_mod
 from agent_engine.skills import Skill, SkillLibrary
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from agent_engine.paths import PROJECT_ROOT
 
 
 def _make_library(tmp: Path) -> SkillLibrary:

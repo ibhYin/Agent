@@ -27,9 +27,20 @@ jobs:
 
       # 跑全量：MCP（stdio + SSE + 内置服务 + 客户端）、Skill、ReAct 循环、
       # A2A 协议与服务端、架构图数据校验、评测子系统（判定器 / 多轮 / 落盘）。
-      # django 的测试发现规则会把 agent_engine/tests_*.py 一并收进来
+      # 用例在顶层 tests/ 下（engine / chat / eval）。文件名必须 test 开头：
+      # django 的测试发现规则只认 test*.py
       - name: 单元测试（全量）
-        run: python manage.py test -v 2
+        run: |
+          set -o pipefail
+          python manage.py test -v 2 2>&1 | tee test-output.log
+
+      # 测试一个都没被发现时，manage.py test 照样报 OK——所以单独核对用例数。
+      # 下限只防"一个都没跑到"，不是精确数字：以后加用例不用改这里。
+      - name: 用例数下限
+        run: |
+          ran=$(grep -E "^Ran [0-9]+ tests" test-output.log | tail -n 1)
+          echo "$ran"
+          echo "$ran" | grep -Eq "Ran [1-9][0-9]{2,} tests"
 
       # 题库体检：坏题跑出来的分数全是噪音。这一步不调模型、不花 token，
       # 但能拦住"改了题却把断言写错"——这种错在本地跑分时看不出来。

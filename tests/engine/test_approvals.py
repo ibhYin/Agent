@@ -37,7 +37,7 @@ class _ToolCall:
 
 
 def _client(rounds):
-    """可控多轮假客户端（与 tests_react.py 同款）。"""
+    """可控多轮假客户端（与 tests/engine/test_react.py 同款）。"""
     state = {"i": 0}
 
     class Completions:

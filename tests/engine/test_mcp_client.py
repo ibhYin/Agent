@@ -7,13 +7,14 @@
 - 服务名/工具名里的特殊字符要清洗成合法的 function name
 
 跑法：
-    python -m unittest agent_engine.tests_mcp_client -v
+    python -m unittest tests.engine.test_mcp_client -v
 """
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from agent_engine.paths import PROJECT_ROOT
 from agent_engine.mcp_client import MCPClient, MCPServerSpec, _describe_error, mcp_tool_name
 from agent_engine.mcp_config import (
     MCPHub,
@@ -30,7 +31,7 @@ def stdio_self_spec(name: str = "self") -> MCPServerSpec:
         transport="stdio",
         command=sys.executable,
         args=["-m", "agent_engine.mcp_server"],
-        cwd=str(Path(__file__).resolve().parent.parent),
+        cwd=str(PROJECT_ROOT),
     )
 
 

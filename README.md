@@ -375,7 +375,7 @@ python -m agent_engine.mcp_server        # stdio 传输，由 MCP 客户端拉�
 不依赖 GUI 的自查（真起一个子进程走完整协议）：
 
 ```bash
-python -m unittest agent_engine.tests_mcp_server -v
+python -m unittest tests.engine.test_mcp_server -v
 ```
 
 ### 为什么不用 FastMCP / MCPServer
@@ -450,7 +450,7 @@ python -m agent_engine.mcp_server --transport sse --host 0.0.0.0  # 对外监听
 自查（真起 uvicorn、走真实 HTTP，覆盖并发连接与安全拒绝）：
 
 ```bash
-python -m unittest agent_engine.tests_mcp_sse -v
+python -m unittest tests.engine.test_mcp_sse -v
 ```
 
 ## Agent Skill：按需加载的操作手册
@@ -767,7 +767,7 @@ python -m agent_engine.mcp_servers.mine
 自查（真起子进程、覆盖连接生命周期与错误信息）：
 
 ```bash
-python -m unittest agent_engine.tests_mcp_client -v
+python -m unittest tests.engine.test_mcp_client -v
 ```
 
 ## 切换不同的 LLM 服务
@@ -828,7 +828,7 @@ python -m agent_engine.eval compare A.json B.json   # 对比两份报告
 ### 几个容易写错、且错了**不会报错**的地方
 
 评测算错跟业务算错性质不同：业务 bug 会炸，评测 bug 只会**安静地给高分**。
-下面几条都是实际踩出来的，`agent_engine/tests_eval.py` 已逐条锁住：
+下面几条都是实际踩出来的，`tests/eval/test_eval.py` 已逐条锁住：
 
 - **数字不能按子串匹配**。`"42" in "142"` 为真，会把算错的答案判成对的；
   反过来 `"28" not in "28.0"` 又会把对的判错。所以数字一律抽出完整 token
@@ -996,7 +996,7 @@ python -m agent_engine.eval compare eval/reports/<基线>.json eval/reports/<新
 4. 校验并刷新：
 
 ```bash
-python manage.py test chat.tests.ArchitectureDataTest
+python manage.py test tests.chat.test_chat.ArchitectureDataTest
 ```
 
 测试会检查：节点 id 重复、连线指向不存在的节点、`files` 引用的路径是否存在、

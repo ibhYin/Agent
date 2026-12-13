@@ -7,7 +7,7 @@
 1. 在 NODES 里加一条（id 唯一，layer 用 LAYERS 里的 id）
 2. 需要连线就加进 EDGES
 3. 如果它属于某个功能，补到 FEATURES[].nodes；属于主流程就补到 FLOW
-4. 跑 `python manage.py test chat.tests.ArchitectureDataTest`
+4. 跑 `python manage.py test tests.chat.test_chat.ArchitectureDataTest`
 
 字段约定：
 - files：仓库内相对路径，测试会检查存在；外部服务留空

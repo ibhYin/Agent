@@ -1,6 +1,6 @@
 """规划模式（plan-and-execute）在宿主侧的测试。
 
-引擎本身的行为在 agent_engine/tests_planner.py；这里只管宿主怎么接：
+引擎本身的行为在 tests/engine/test_planner.py；这里只管宿主怎么接：
 1. 模式开关：会话字段、/chat/orchestration、随 /chat/stream 一起切换
 2. 运行机制：什么时候走编排器、什么时候走普通循环；计划落检查点；
    待确认的运行状态是 awaiting_input

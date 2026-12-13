@@ -6,7 +6,7 @@
 - SQLite 服务：DELETE / ATTACH / PRAGMA writable_schema 必须失败
 
 跑法：
-    python -m unittest agent_engine.tests_mcp_servers -v
+    python -m unittest tests.engine.test_mcp_servers -v
 """
 import json
 import sqlite3
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from agent_engine.mcp_client import MCPClient, MCPServerSpec
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from agent_engine.paths import PROJECT_ROOT
 
 
 def _stdio(module: str, env: dict) -> MCPServerSpec:

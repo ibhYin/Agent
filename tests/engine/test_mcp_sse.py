@@ -6,7 +6,7 @@
 Host 校验没收、连接结束后没回 Response）。
 
 跑法：
-    python -m unittest agent_engine.tests_mcp_sse -v
+    python -m unittest tests.engine.test_mcp_sse -v
 
 不联网、不需要 API Key；服务只监听 127.0.0.1 的临时端口。
 """

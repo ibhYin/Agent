@@ -4,7 +4,7 @@
 以及新加的空会话、重命名、删除、自动标题这些行为。
 不联网：run_agent 与 MCPHub 都被替换，只测持久化与 HTTP 层。
 """
-from .tests_plan import plain_planner
+from tests.chat.test_plan import plain_planner
 import json
 import sys
 import tempfile
@@ -14,6 +14,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from agent_engine import architecture
+from agent_engine.paths import PROJECT_ROOT
 from chat import disconnect, views
 from chat.models import ChatMessage, ChatSession, MCPServerConfig
 
@@ -404,7 +405,7 @@ class MCPPanelApiTest(TestCase):
             "transport": "stdio",
             "command": sys.executable,
             "args": ["-m", "agent_engine.mcp_servers.fs"],
-            "cwd": str(Path(__file__).resolve().parent.parent),
+            "cwd": str(PROJECT_ROOT),
         }
         if with_env:
             payload["env"] = {"MCP_FS_ROOT": str(self.fs_root)}
@@ -618,7 +619,7 @@ class ToolsEndpointTest(TestCase):
     build_tools_schema()，冷启动（还没聊过天）时列表就少一个工具，
     聊过一次之后又多出来——看上去像"刷新一下数量变了"。
 
-    tests_skills.py 里那条同类断言抓不到它：它走的是 run_agent 路径，
+    tests/engine/test_skills.py 里那条同类断言抓不到它：它走的是 run_agent 路径，
     而 run_agent 内部必然已注册。
     """
 
@@ -674,7 +675,7 @@ class ToolsEndpointTest(TestCase):
                 "transport": "stdio",
                 "command": _sys.executable,
                 "args": ["-m", "agent_engine.mcp_servers.fs"],
-                "cwd": str(Path(__file__).resolve().parent.parent),
+                "cwd": str(PROJECT_ROOT),
                 "env": {"MCP_FS_ROOT": tmp},
             }), content_type="application/json")
 

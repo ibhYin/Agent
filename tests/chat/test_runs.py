@@ -8,7 +8,7 @@
 4. A2A 续写：taskId 续写三分支 + INPUT_REQUIRED 暂停-决策-续跑 + 重启水合
 
 LLM 一律用假客户端/假生成器桩，配置以 dict 传参——**绝不**往 LLMConfig
-写桩配置（那是用户的真实配置表）。A2A 的用例沿用 tests_a2a 的套路：
+写桩配置（那是用户的真实配置表）。A2A 的用例沿用 test_a2a 的套路：
 TransactionTestCase + join_all 收尾，防后台线程撞 sqlite 写锁。
 """
 import json
@@ -26,8 +26,8 @@ from chat import a2a_views
 from chat.apps import sweep_stale_runs
 from chat.models import AgentRun, ChatMessage
 
-from .tests_a2a import FAKE_LLM_CONFIG, _Chunk, _Delta, _ToolCall, _user_msg, fake_openai
-from .tests_plan import plain_planner
+from tests.chat.test_a2a import FAKE_LLM_CONFIG, _Chunk, _Delta, _ToolCall, _user_msg, fake_openai
+from tests.chat.test_plan import plain_planner
 
 
 # ---------------------------------------------------------------------------
@@ -244,7 +244,7 @@ ANSWER_ROUND = [[_Chunk(_Delta(content="写好了"))]]
 
 
 class A2AContinuationTest(TransactionTestCase):
-    """A2A 的暂停-决策-续写走 HTTP 全链路（后台线程写库，沿用 tests_a2a 套路）。"""
+    """A2A 的暂停-决策-续写走 HTTP 全链路（后台线程写库，沿用 test_a2a 套路）。"""
 
     def setUp(self):
         self._patcher = patch.object(a2a_views, "_llm_config", return_value=FAKE_LLM_CONFIG)

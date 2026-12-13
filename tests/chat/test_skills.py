@@ -4,7 +4,7 @@
 以及 chat_stream 里显式调用（/命令）的 off 短路与落库原文。
 run_agent 被替换，不联网。
 """
-from .tests_plan import plain_planner
+from tests.chat.test_plan import plain_planner
 import json
 from unittest.mock import patch
 

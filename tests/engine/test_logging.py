@@ -1,6 +1,6 @@
 """agent_engine 日志打点测试：llm_call / llm_retry / tool_call / 审批。
 
-复用 tests_react 的假客户端桩（_client/_Delta/_Chunk/_ToolCall/CFG），
+复用 test_react 的假客户端桩（_client/_Delta/_Chunk/_ToolCall/CFG），
 不联网、不调真模型。脱敏口径在这里把关：参数、结果、回答正文
 一律不出现在任何日志记录里。
 """
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import agent_engine.agent as agent_mod
 from agent_engine.approvals import ApprovalCoordinator
-from agent_engine.tests_react import (
+from tests.engine.test_react import (
     CFG,
     _Chunk,
     _Delta,

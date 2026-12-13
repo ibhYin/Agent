@@ -3,7 +3,7 @@ import json
 
 from django.test import TestCase
 
-from .models import MCPServerConfig
+from chat.models import MCPServerConfig
 
 
 class McpSaveHeadersTest(TestCase):

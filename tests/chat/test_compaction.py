@@ -3,7 +3,7 @@
 这一层的错误不会报错，只会让模型**悄悄少看一段历史**或者在每一轮
 多花一次请求，所以每条都要单独锁住。
 """
-from .tests_plan import plain_planner
+from tests.chat.test_plan import plain_planner
 import json
 import unittest
 from unittest.mock import patch

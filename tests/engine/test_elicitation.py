@@ -8,7 +8,7 @@
 4. 注册表标记：@tool(dangerous=True) 的元数据与 common.make_toolbox 对齐
 
 跑法：
-    python -m unittest agent_engine.tests_elicitation -v
+    python -m unittest tests.engine.test_elicitation -v
 """
 import asyncio
 import unittest

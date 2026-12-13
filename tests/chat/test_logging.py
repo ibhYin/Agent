@@ -1,6 +1,6 @@
 """结构化日志基建（glassbox.logging_kit）与全链路打点的契约测试。
 
-风格遵循 tests_runs.py：不写桩配置、不依赖外部服务；
+风格遵循 tests/chat/test_runs.py：不写桩配置、不依赖外部服务；
 Django 侧用 patch run_agent 塞事件迭代器（见下方 Test 类）。
 """
 import json
@@ -20,9 +20,9 @@ from glassbox.logging_kit import (
     update_log_context,
 )
 
-from .models import AgentRun, ChatMessage
-from .tests_a2a import FAKE_LLM_CONFIG, TOOL_THEN_ANSWER, _user_msg, fake_openai
-from .tests_plan import plain_planner
+from chat.models import AgentRun, ChatMessage
+from tests.chat.test_a2a import FAKE_LLM_CONFIG, TOOL_THEN_ANSWER, _user_msg, fake_openai
+from tests.chat.test_plan import plain_planner
 
 
 def _record(msg="hello", level=logging.INFO, **extra):
@@ -267,7 +267,7 @@ class ViewsLoggingTest(TestCase):
         update_log_context(request_id="", session_id="", run_id="", task_id="")
 
     def _post_stream(self, events, probe=None):
-        """按 tests_runs 的套路流过一次 /chat/stream。
+        """按 test_runs 的套路流过一次 /chat/stream。
 
         probe 非 None 时，假 run_agent 生成器先在 worker 线程里打一条带
         marker 的探针日志——用来验证 contextvars 跨线程传播。
