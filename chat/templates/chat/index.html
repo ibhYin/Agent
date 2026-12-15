@@ -1,11 +1,11 @@
-{% load static %}<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 {% include "chat/_theme_init.html" %}
 <title>智能体 MVP</title>
-<link rel="stylesheet" href="{% static 'chat/css/app.css' %}">
+<link rel="stylesheet" href="/static/chat/css/app.css">
 </head>
 <body>
 
@@ -332,13 +332,13 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="{% static 'chat/js/api.js' %}"></script>
-<script src="{% static 'chat/js/ui.js' %}"></script>
-<script src="{% static 'chat/js/trace.js' %}"></script>
-<script src="{% static 'chat/js/plan.js' %}"></script>
-<script src="{% static 'chat/js/sessions.js' %}"></script>
-<script src="{% static 'chat/js/chat.js' %}"></script>
-<script src="{% static 'chat/js/settings.js' %}"></script>
+<script src="/static/chat/js/api.js"></script>
+<script src="/static/chat/js/ui.js"></script>
+<script src="/static/chat/js/trace.js"></script>
+<script src="/static/chat/js/plan.js"></script>
+<script src="/static/chat/js/sessions.js"></script>
+<script src="/static/chat/js/chat.js"></script>
+<script src="/static/chat/js/settings.js"></script>
 <script>
   window.addEventListener("DOMContentLoaded", async () => {
     ui.init();
