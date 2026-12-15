@@ -10,7 +10,7 @@ from agent_engine.mcp.client import MCPClient, MCPServerSpec
 from agent_engine.mcp.config import load_file_specs, load_specs
 from agent_engine.mcp.servers import builtin_specs
 from agent_engine.tools.digest import tool_digest
-from ..models import MCPServerConfig
+from ..models import MCPServerConfig, load_db_specs
 
 from .common import _json_body
 
@@ -210,7 +210,7 @@ def mcp_confirm_tools(request):
         return JsonResponse({"error": "服务不存在（mcp.json 来源的服务不支持确认）"}, status=404)
 
     # 现场重连重算：确认动作不能信客户端报上来的清单
-    spec = next((s for s in load_specs() if s.name == name), None)
+    spec = next((s for s in load_specs(db_specs=load_db_specs()) if s.name == name), None)
     if spec is None:
         return JsonResponse({"error": "服务不存在或已停用"}, status=404)
     client = MCPClient(spec, timeout=15.0)
@@ -268,7 +268,7 @@ def mcp_test_stored(request):
         return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
 
     name = str(data.get("name", "")).strip()
-    spec = next((s for s in load_specs() if s.name == name), None)
+    spec = next((s for s in load_specs(db_specs=load_db_specs()) if s.name == name), None)
     if spec is None:
         return JsonResponse({"ok": False, "error": "服务不存在或已停用"}, status=404)
 
@@ -321,7 +321,7 @@ def mcp_status(request):
     file_names = {s.name for s in load_file_specs()}
 
     servers = []
-    for spec in load_specs():
+    for spec in load_specs(db_specs=load_db_specs()):
         started = time.perf_counter()
         client = MCPClient(spec, timeout=15.0)
         item = {

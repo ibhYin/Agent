@@ -29,7 +29,7 @@ from glassbox.logging_kit import update_log_context
 
 from .crypto import decrypt_secret
 from .history import load_for_model, maybe_compact
-from .models import ChatMessage, ChatSession, LLMConfig
+from .models import ChatMessage, ChatSession, LLMConfig, load_db_specs
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +195,7 @@ def _mcp_specs() -> list:
     from agent_engine.mcp.config import load_specs
 
     try:
-        return load_specs()
+        return load_specs(db_specs=load_db_specs())
     except Exception as exc:
         logger.warning("读取 MCP 配置失败，本次任务不带 MCP 工具：%s", exc)
         return []
@@ -218,7 +218,7 @@ def agent_card(request):
         from agent_engine.mcp.servers import builtin_specs
 
         catalog = {item["name"]: item.get("tools", []) for item in builtin_specs()}
-        for spec in load_specs():
+        for spec in load_specs(db_specs=load_db_specs()):
             for tool in catalog.get(spec.name, []):
                 tool_names.append(f"{spec.name}__{tool}")
     except Exception as exc:  # 卡片生成不该因为配置读不出来而失败

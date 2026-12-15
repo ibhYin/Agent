@@ -94,9 +94,12 @@ class StdioTransportTest(unittest.IsolatedAsyncioTestCase):
 
 class NoDjangoDependencyTest(unittest.TestCase):
     def test_imports_without_django_settings(self):
+        # MCP 服务端的 import 链不得携带 Web 框架（django 曾漏进来过，
+        # 经 chat.models 读数据库配置；FastAPI 迁移后把 fastapi 也一并钉住）
         code = (
-            "import sys; import agent_engine.mcp.server; "
-            "assert 'django' not in sys.modules, '意外 import 了 Django'; "
+            "import sys; import agent_engine.mcp.server, agent_engine.mcp.config; "
+            "banned = [m for m in ('django', 'fastapi') if m in sys.modules]; "
+            "assert not banned, f'意外 import 了 Web 框架: {banned}'; "
             "print('ok')"
         )
         proc = subprocess.run(

@@ -54,36 +54,6 @@ def load_file_specs(path: Path | None = None) -> list[MCPServerSpec]:
     return specs
 
 
-def load_db_specs() -> list[MCPServerSpec]:
-    """读数据库里的服务配置。只在 Django 已配置时可用（测试里可能没有）。"""
-    try:
-        from chat.models import MCPServerConfig
-    except Exception:  # 没有 Django 或 app 未就绪
-        return []
-    try:
-        rows = MCPServerConfig.objects.all()
-    except Exception as e:  # 表还没迁移
-        logger.warning("读取数据库 MCP 配置失败（可能尚未 migrate）：%s", e)
-        return []
-
-    specs = []
-    for row in rows:
-        spec = MCPServerSpec.from_dict({
-            "name": row.name,
-            "transport": row.transport,
-            "command": row.command,
-            "args": row.args,
-            "env": row.env,
-            "cwd": row.cwd,
-            "url": row.url,
-            "headers": row.headers,
-            "enabled": row.enabled,
-        })
-        if spec.enabled and not spec.validate():
-            specs.append(spec)
-    return specs
-
-
 def merge_specs(file_specs: list[MCPServerSpec], db_specs: list[MCPServerSpec]) -> list[MCPServerSpec]:
     """同名时数据库优先；保持文件里的顺序在前。"""
     merged: dict[str, MCPServerSpec] = {s.name: s for s in file_specs}
@@ -92,8 +62,15 @@ def merge_specs(file_specs: list[MCPServerSpec], db_specs: list[MCPServerSpec]) 
     return list(merged.values())
 
 
-def load_specs(path: Path | None = None) -> list[MCPServerSpec]:
-    return merge_specs(load_file_specs(path), load_db_specs())
+def load_specs(path: Path | None = None,
+               db_specs: list[MCPServerSpec] | None = None) -> list[MCPServerSpec]:
+    """合并配置文件与宿主传入的数据库配置。
+
+    数据库怎么读是宿主（chat 层）的事——引擎保持零框架依赖，不感知
+    宿主的存储层（原 load_db_specs 已搬到 chat/models.py）。不传 db_specs
+    就只用 mcp.json（引擎直连场景：eval、独立 MCP 服务端）。
+    """
+    return merge_specs(load_file_specs(path), db_specs or [])
 
 
 class MCPHub:
@@ -104,6 +81,8 @@ class MCPHub:
     """
 
     def __init__(self, specs: list[MCPServerSpec] | None = None, timeout: float = 15.0):
+        # 不传 specs 时只读 mcp.json；数据库配置由宿主读好后拼进 specs 传入
+        # （chat 层的 load_db_specs + merge_specs），引擎不碰宿主存储。
         self.specs = specs if specs is not None else load_specs()
         self.timeout = timeout
         self.clients: dict[str, MCPClient] = {}
@@ -183,7 +162,6 @@ __all__ = [
     "CONFIG_PATH",
     "MCPHub",
     "MCPServerSpec",
-    "load_db_specs",
     "load_file_specs",
     "load_specs",
     "merge_specs",

@@ -12,9 +12,12 @@
 """
 import logging
 
+from sqlalchemy import func, select
+
 from agent_engine.memory.compaction import build_summary
 from agent_engine.memory.context import MAX_HISTORY_CHARS, _text_length, keep_recent
 
+from .db import session_scope
 from .models import ChatCompaction, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -82,26 +85,36 @@ def maybe_compact(session_id: str, llm_config: dict | None = None):
     if not summary:
         return None
 
-    return ChatCompaction.objects.create(
-        session_id=session_id,
-        covers_until=being_covered[-1].id,
-        summary=summary,
-    )
+    with session_scope() as s:
+        row = ChatCompaction(
+            session_id=session_id,
+            covers_until=being_covered[-1].id,
+            summary=summary,
+        )
+        s.add(row)
+        s.flush()  # id/created_at 落定；提交由 session_scope 收尾
+        return row
 
 
 def compaction_info(compaction) -> dict | None:
     """给前端的一条「压缩发生了」的说明（不落库、不进历史）。"""
     if compaction is None:
         return None
+    with session_scope() as s:
+        covered = s.scalar(
+            select(func.count()).select_from(ChatMessage)
+            .where(ChatMessage.session_id == compaction.session_id,
+                   ChatMessage.id <= compaction.covers_until)) or 0
     return {
-        "covered_messages": ChatMessage.objects.filter(
-            session_id=compaction.session_id, id__lte=compaction.covers_until).count(),
+        "covered_messages": covered,
         "summary_chars": len(compaction.summary),
     }
 
 
 def _rows(session_id: str, after: int | None = None):
-    queryset = ChatMessage.objects.filter(session_id=session_id).order_by("id")
+    stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
     if after is not None:
-        queryset = queryset.filter(id__gt=after)
-    return list(queryset)
+        stmt = stmt.where(ChatMessage.id > after)
+    stmt = stmt.order_by(ChatMessage.id)
+    with session_scope() as s:
+        return list(s.scalars(stmt))

@@ -52,7 +52,7 @@ class LoadDbSpecsHeadersTest(TestCase):
     """数据库行 -> spec 的透传（曾漏掉 headers，导致保存的鉴权不生效）。"""
 
     def test_load_db_specs_passes_headers(self):
-        from agent_engine.mcp.config import load_db_specs
+        from chat.models import load_db_specs
 
         MCPServerConfig.objects.create(
             name="remote", transport="sse", url="http://x/sse",

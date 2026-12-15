@@ -1,6 +1,7 @@
 """API Key 等敏感字段的对称加密（Fernet）。
 
-密钥从 Django SECRET_KEY 派生，零额外配置。本机单用户场景下这层加密是
+密钥从 glassbox.config.SECRET_KEY 派生（Django 时代是 django.conf.settings，
+字面量原样搬运），零额外配置。本机单用户场景下这层加密是
 纵深防御：主要目标是 key 不落浏览器、不进网络请求、不出现明文日志。
 """
 import base64
@@ -8,12 +9,13 @@ import hashlib
 import hmac
 
 from cryptography.fernet import Fernet, InvalidToken
-from django.conf import settings
+
+from glassbox.config import SECRET_KEY
 
 
 def _fernet() -> Fernet:
     digest = hmac.new(
-        settings.SECRET_KEY.encode(),
+        SECRET_KEY.encode(),
         b"agent-ybh-llm-key",
         hashlib.sha256,
     ).digest()
