@@ -23,21 +23,25 @@
 
 from fastapi import APIRouter
 
+from .approvals import router as approvals_router
 from .config import router as config_router
 from .mcp import router as mcp_router
 from .pages import router as pages_router
 from .runs import router as runs_router
 from .sessions import router as sessions_router
 from .skills import router as skills_router
+from .stream import router as stream_router
 from .tools import router as tools_router
 
-# FastAPI 应用按域挂载；stream/approvals 的 SSE 端点在 P4 迁入，a2a 在 P5
+# FastAPI 应用按域挂载；a2a 端点在 P5 迁入
 routers = [
     pages_router,
     sessions_router,
     tools_router,
     skills_router,
     config_router,
+    stream_router,
+    approvals_router,
     runs_router,
     mcp_router,
 ]
