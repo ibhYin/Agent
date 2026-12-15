@@ -1,13 +1,16 @@
 # 版本区间写死上下限：CI 和本地必须装到同一条大版本上。
 # 之前这里只写 `openai`，结果 CI 装到 3.x（依赖 httpx2）、本机 conda 里是 2.x
 # （依赖 httpx），测试里写死 `import httpx` 只在本地能过，CI 红了一次。
-django>=5.2,<7
 openai>=3,<4
 python-dotenv
 cryptography
 # MCP 服务端/客户端都用官方 SDK（2.x：FastMCP 已改名 MCPServer，low-level Server 改为构造器回调）
 mcp>=2.3,<3
-# SSE 传输直接 import starlette / uvicorn 起 HTTP 服务（二者本就是 mcp 的依赖，
-# 这里显式声明，避免哪天 mcp 改成可选依赖后 import 失败）
+# Web 层：FastAPI + SQLAlchemy（映射 Django 时代的既有 sqlite 表结构，零数据迁移）。
+# starlette/uvicorn 本就是 mcp 的依赖（MCP SSE 传输直接 import），这里显式声明，
+# 避免哪天 mcp 改成可选依赖后 import 失败
+fastapi>=0.115
+jinja2>=3.1
+sqlalchemy>=2.0,<3
 starlette>=0.37
 uvicorn>=0.31

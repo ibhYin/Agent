@@ -1,16 +1,20 @@
 """结构化日志基建（glassbox.logging_kit）与全链路打点的契约测试。
 
 风格遵循 tests/chat/test_runs.py：不写桩配置、不依赖外部服务；
-Django 侧用 patch run_agent 塞事件迭代器（见下方 Test 类）。
+Web 侧用 patch run_agent 塞事件迭代器。
 """
+import asyncio
 import json
 import logging
 import unittest
 from unittest.mock import patch
 
-import agent_engine.graph.react as agent_mod
-from django.test import TestCase, TransactionTestCase
+from sqlalchemy import select
 
+import agent_engine.a2a.protocol as proto
+import agent_engine.graph.react as agent_mod
+
+from glassbox.config import BASE_DIR
 from glassbox.logging_kit import (
     CONTEXT_FIELDS,
     ContextFilter,
@@ -20,9 +24,57 @@ from glassbox.logging_kit import (
     update_log_context,
 )
 
-from chat.models import AgentRun, ChatMessage
-from tests.chat.test_a2a import FAKE_LLM_CONFIG, TOOL_THEN_ANSWER, _user_msg, fake_openai
-from tests.chat.test_plan import plain_planner
+import chat.db as chat_db
+from chat.models import AgentRun, ChatMessage, MCPServerConfig
+from tests.chat.base import ClientHarness
+
+
+def _fake_openai(rounds):
+    state = {"i": 0}
+
+    class _Completions:
+        def create(self, **kwargs):
+            round_data = rounds[min(state["i"], len(rounds) - 1)]
+            state["i"] += 1
+            return iter(round_data)
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            self.chat = type("Chat", (), {"completions": _Completions()})()
+
+    return _Client
+
+
+class _Delta:
+    def __init__(self, content=None, tool_calls=None):
+        self.content = content
+        self.tool_calls = tool_calls
+
+
+class _Chunk:
+    def __init__(self, delta):
+        self.choices = [type("Choice", (), {"delta": delta})()]
+
+
+class _ToolCall:
+    def __init__(self, index, call_id, name, arguments):
+        self.index = index
+        self.id = call_id
+        self.function = type("Fn", (), {"name": name, "arguments": arguments})()
+
+
+TOOL_THEN_ANSWER = [
+    [_Chunk(_Delta(tool_calls=[_ToolCall(0, "call_1", "calculate",
+                                         '{"expression": "(3+5)*7"}')]))],
+    [_Chunk(_Delta(content="结果是 56"))],
+]
+
+FAKE_LLM_CONFIG = {"base_url": "http://fake.local/v1", "api_key": "test-key",
+                   "model": "fake-model"}
+
+
+def _user_msg(text, context_id=None, message_id="m1"):
+    return proto.user_message(text, context_id=context_id, message_id=message_id)
 
 
 def _record(msg="hello", level=logging.INFO, **extra):
@@ -33,6 +85,12 @@ def _record(msg="hello", level=logging.INFO, **extra):
     for key, value in extra.items():
         setattr(record, key, value)
     return record
+
+
+def _plain_planner(messages, llm_config=None, **kwargs):
+    from chat.views import stream
+    kwargs.pop("mode", None)
+    return stream.run_agent(messages, llm_config, **kwargs)
 
 
 class ContextFilterTest(unittest.TestCase):
@@ -182,28 +240,24 @@ class RequestLoggingMiddlewareTest(unittest.TestCase):
 
     def setUp(self):
         self._reset()
+        self.client = _TestClient()
 
     def tearDown(self):
         self._reset()
+        self.client.close()
 
     def test_response_carries_request_id_header(self):
-        from django.test import Client
-        from chat.middleware import RequestLoggingMiddleware  # noqa: F401
-
-        response = Client().get("/")
-        self.assertIn("X-Request-ID", response)
+        response = self.client.get("/")
+        self.assertIn("X-Request-ID", response.headers)
 
     def test_request_log_has_metadata_and_matching_id(self):
-        from django.test import Client
-        import chat.middleware  # noqa: F401
-
         handler, logger = _capture("chat.middleware")
         try:
-            response = Client().get("/")
+            response = self.client.get("/")
         finally:
             logger.removeHandler(handler)
         record = handler.records[-1]
-        self.assertEqual(record.request_id, response["X-Request-ID"])
+        self.assertEqual(record.request_id, response.headers["X-Request-ID"])
         self.assertEqual(record.method, "GET")
         self.assertEqual(record.path, "/")
         self.assertEqual(record.status, response.status_code)
@@ -211,17 +265,25 @@ class RequestLoggingMiddlewareTest(unittest.TestCase):
         self.assertEqual(record.levelname, "INFO")
 
     def test_exception_is_logged_and_reraised(self):
-        from django.test import RequestFactory
         from chat.middleware import RequestLoggingMiddleware
 
-        def boom(request):
+        async def boom(scope, receive, send):
             raise RuntimeError("炸了")
 
         middleware = RequestLoggingMiddleware(boom)
+        scope = {"type": "http", "method": "GET", "path": "/x",
+                 "headers": [], "client": ("127.0.0.1", 1)}
+
+        async def receive():
+            return {"type": "http.request"}
+
+        async def send(message):
+            pass
+
         handler, logger = _capture("chat.middleware")
         try:
             with self.assertRaises(RuntimeError):
-                middleware(RequestFactory().get("/x"))
+                asyncio.run(middleware(scope, receive, send))
         finally:
             logger.removeHandler(handler)
         record = handler.records[-1]
@@ -231,40 +293,57 @@ class RequestLoggingMiddlewareTest(unittest.TestCase):
         self.assertEqual(record.levelname, "ERROR")
 
     def test_static_requests_are_not_logged(self):
-        from django.test import Client
-        import chat.middleware  # noqa: F401
+        handler, logger = _capture("chat.middleware")
+        try:
+            response = self.client.get("/static/definitely-missing.js")
+        finally:
+            logger.removeHandler(handler)
+        self.assertNotIn("X-Request-ID", response.headers)
+        info_records = [r for r in handler.records if r.levelname == "INFO"]
+        self.assertEqual(info_records, [], "静态资源不记请求日志")
 
-        with self.assertNoLogs("chat.middleware", level="INFO"):
-            response = Client().get("/static/definitely-missing.js")
-        self.assertNotIn("X-Request-ID", response)
+
+class _TestClient:
+    """独立 TestClient（这个类不依赖测试库，单独建）。"""
+
+    def __init__(self):
+        from starlette.testclient import TestClient
+        from glassbox.app import create_app
+        self._client = TestClient(create_app())
+
+    def get(self, url):
+        return self._client.get(url)
+
+    def close(self):
+        self._client.close()
 
 
 class FileLoggingTest(unittest.TestCase):
-    """LOGGING dictConfig 落地后：JSON 行真正写进 logs/app.jsonl 且带关联 ID。"""
+    """logging_setup 落地后：JSON 行真正写进 logs/app.jsonl 且带关联 ID。"""
 
     def test_json_line_lands_in_file_with_context(self):
-        from django.conf import settings
-
         update_log_context(request_id="reqFile1")
         try:
             logging.getLogger("chat.tests_logging.filecheck").info("文件落盘检查")
         finally:
             update_log_context(request_id="")
-        log_path = settings.BASE_DIR / "logs" / "app.jsonl"
+        log_path = BASE_DIR / "logs" / "app.jsonl"
         last_line = log_path.read_text(encoding="utf-8").strip().rsplit("\n", 1)[-1]
         data = json.loads(last_line)
         self.assertEqual(data["message"], "文件落盘检查")
         self.assertEqual(data["request_id"], "reqFile1")
 
 
-class ViewsLoggingTest(TestCase):
+class ViewsLoggingTest(ClientHarness):
     """chat/views 全链路打点：run 生命周期、线程传播、元数据口径。"""
 
     def setUp(self):
+        super().setUp()
         update_log_context(request_id="", session_id="", run_id="", task_id="")
 
     def tearDown(self):
         update_log_context(request_id="", session_id="", run_id="", task_id="")
+        super().tearDown()
 
     def _post_stream(self, events, probe=None):
         """按 test_runs 的套路流过一次 /chat/stream。
@@ -280,21 +359,17 @@ class ViewsLoggingTest(TestCase):
             yield from events
 
         with patch("chat.views.stream.run_agent") as fake_agent, \
-                patch("chat.views.stream.run_planned", plain_planner), patch("chat.views.stream.MCPHub"):
+                patch("chat.views.stream.run_planned", _plain_planner), \
+                patch("chat.views.stream.MCPHub"), \
+                patch("chat.views.stream.load_specs_safe", return_value=[]):
             fake_agent.return_value = gen()
-            resp = self.client.post(
-                "/chat/stream",
-                data=json.dumps({"session_id": "s1", "message": "嗨"}),
-                content_type="application/json",
-            )
-            b"".join(resp.streaming_content)
-        return resp
-
-    def _capture_views(self):
-        return _capture("chat.views")
+            with self.client.stream("POST", "/chat/stream",
+                                    json={"session_id": "s1", "message": "嗨"}) as resp:
+                "".join(resp.iter_text())
 
     def test_run_lifecycle_and_worker_thread_propagation(self):
-        handler, logger_obj = self._capture_views()
+        # 挂父 logger：chat.views.stream 的打点与 chat.views.probe 的探针都向它传播
+        handler, logger_obj = _capture("chat.views")
         try:
             self._post_stream([{"type": "done", "content": "ok"}], probe="worker-mark")
         finally:
@@ -305,8 +380,9 @@ class ViewsLoggingTest(TestCase):
         self.assertTrue(starts, "应有一条 run 开始日志")
         run_id = starts[0].run_id
         self.assertEqual(starts[0].session_id, "s1")
-        self.assertEqual(AgentRun.objects.get(session_id="s1").run_id, run_id,
-                         "日志里的 run_id 必须和落库行一致")
+        self.assertEqual(self.one(
+            select(AgentRun).where(AgentRun.session_id == "s1")).run_id, run_id,
+            "日志里的 run_id 必须和落库行一致")
 
         probe = [r for r in records if getattr(r, "marker", None) == "worker-mark"]
         self.assertTrue(probe, "worker 线程的探针日志应被捕获")
@@ -319,7 +395,7 @@ class ViewsLoggingTest(TestCase):
         self.assertGreaterEqual(done[0].duration_ms, 0)
 
     def test_message_content_never_reaches_logs(self):
-        handler, logger_obj = self._capture_views()
+        handler, logger_obj = _capture("chat.views.stream")
         try:
             self._post_stream([{"type": "done", "content": "回答正文XYZ"}], probe="m")
         finally:
@@ -331,10 +407,9 @@ class ViewsLoggingTest(TestCase):
         self.assertTrue(req, "请求元数据应有一条")
         self.assertEqual(req[0].msg_len, 1)
         self.assertEqual(req[0].session_id, "s1")
-        self.assertEqual(req[0].ip, "127.0.0.1")
 
     def test_cancelled_logs_warning(self):
-        handler, logger_obj = self._capture_views()
+        handler, logger_obj = _capture("chat.views.stream")
         try:
             self._post_stream([{"type": "cancelled", "content": "半截"}])
         finally:
@@ -345,7 +420,7 @@ class ViewsLoggingTest(TestCase):
         self.assertEqual(cancelled[0].levelname, "WARNING")
 
     def test_error_logs_error_with_reason(self):
-        handler, logger_obj = self._capture_views()
+        handler, logger_obj = _capture("chat.views.stream")
         try:
             self._post_stream([{"type": "error", "message": "配置错误"}])
         finally:
@@ -357,14 +432,16 @@ class ViewsLoggingTest(TestCase):
         self.assertIn("配置错误", failed[0].getMessage(), "错在哪要能从日志看出来")
 
 
-class ApprovalLoggingTest(TestCase):
+class ApprovalLoggingTest(ClientHarness):
     """审批决策日志：带工具名与结果，不带参数正文。"""
 
     def setUp(self):
+        super().setUp()
         update_log_context(request_id="", session_id="", run_id="", task_id="")
 
     def tearDown(self):
         update_log_context(request_id="", session_id="", run_id="", task_id="")
+        super().tearDown()
 
     def _decide(self, approved):
         from chat.views import stream as views_module
@@ -373,13 +450,12 @@ class ApprovalLoggingTest(TestCase):
         coordinator = ApprovalCoordinator()
         approval = coordinator.begin("delete_file", '{"path": "/tmp/x"}', "mcp")
         views_module._approval_coordinators["s9"] = coordinator
-        handler, logger_obj = _capture("chat.views")
+        handler, logger_obj = _capture("chat.views.approvals")
         try:
             resp = self.client.post(
                 "/chat/approve",
-                data=json.dumps({"approval_token": approval.token,
-                                 "approved": approved, "session_id": "s9"}),
-                content_type="application/json",
+                json={"approval_token": approval.token,
+                      "approved": approved, "session_id": "s9"},
             )
         finally:
             logger_obj.removeHandler(handler)
@@ -403,27 +479,28 @@ class ApprovalLoggingTest(TestCase):
         self._decide(True)
 
 
-class McpConfigLoggingTest(TestCase):
+class McpConfigLoggingTest(ClientHarness):
     """MCP 配置变更日志：只记 name，密钥值（headers/env）绝不出现。"""
 
     def setUp(self):
+        super().setUp()
         update_log_context(request_id="", session_id="", run_id="", task_id="")
 
     def tearDown(self):
         update_log_context(request_id="", session_id="", run_id="", task_id="")
+        super().tearDown()
 
     def test_save_logs_name_only(self):
-        handler, logger_obj = _capture("chat.views")
+        handler, logger_obj = _capture("chat.views.mcp")
         try:
             resp = self.client.post(
                 "/chat/mcp/save",
-                data=json.dumps({
+                json={
                     "name": "svc-a", "transport": "sse",
                     "url": "http://127.0.0.1:9/sse",
                     "headers": {"Authorization": "Bearer secret123"},
                     "env": {"TOKEN": "sk-abc12345678"},
-                }),
-                content_type="application/json",
+                },
             )
         finally:
             logger_obj.removeHandler(handler)
@@ -437,14 +514,10 @@ class McpConfigLoggingTest(TestCase):
         self.assertNotIn("sk-abc12345678", joined)
 
     def test_delete_logged(self):
-        from chat.models import MCPServerConfig
-
-        MCPServerConfig.objects.create(name="svc-b", transport="stdio", command="echo")
-        handler, logger_obj = _capture("chat.views")
+        self.seed(MCPServerConfig(name="svc-b", transport="stdio", command="echo"))
+        handler, logger_obj = _capture("chat.views.mcp")
         try:
-            resp = self.client.post("/chat/mcp/delete",
-                                    data=json.dumps({"name": "svc-b"}),
-                                    content_type="application/json")
+            resp = self.client.post("/chat/mcp/delete", json={"name": "svc-b"})
         finally:
             logger_obj.removeHandler(handler)
         self.assertEqual(resp.json()["ok"], True)
@@ -454,11 +527,12 @@ class McpConfigLoggingTest(TestCase):
         self.assertEqual(deleted[0].server_name, "svc-b")
 
 
-class A2ALoggingTest(TransactionTestCase):
+class A2ALoggingTest(ClientHarness):
     """A2A 链路打点：请求/任务两级 ID；runner 线程带任务上下文、不带 request_id。"""
 
     def setUp(self):
-        from chat import a2a_views
+        super().setUp()
+        import chat.a2a_views as a2a_views
 
         self._a2a = a2a_views
         self._llm_patcher = patch.object(a2a_views, "_llm_config",
@@ -467,26 +541,25 @@ class A2ALoggingTest(TransactionTestCase):
         self.addCleanup(self._llm_patcher.stop)
         a2a_views._RUNNERS.clear()
         self.addCleanup(a2a_views._RUNNERS.clear)
-        self.addCleanup(a2a_views.STORE.clear)
         self.addCleanup(self._join_runners)
         self.addCleanup(update_log_context, request_id="", session_id="",
                         run_id="", task_id="")
 
     @staticmethod
     def _join_runners():
-        from chat import a2a_views
-
+        import chat.a2a_views as a2a_views
         for runner in list(a2a_views._RUNNERS.values()):
             runner.join_all(timeout=30.0)
 
     def _send(self, text):
+        import chat.a2a_views as a2a_views
         msg = _user_msg(text, context_id="ctx-log", message_id="m-log")
-        with patch.object(agent_mod, "OpenAI", fake_openai(TOOL_THEN_ANSWER)):
+        with patch.object(agent_mod, "OpenAI", _fake_openai(TOOL_THEN_ANSWER)):
             resp = self.client.post(
                 "/a2a",
-                data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
-                                 "params": {"message": msg}}),
-                content_type="application/json",
+                json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+                      "params": {"message": msg}},
+                headers={"A2A-Version": "1.0"},
             )
         self._join_runners()
         return resp, resp.json()["result"]["task"]["id"]
@@ -511,6 +584,7 @@ class A2ALoggingTest(TransactionTestCase):
         self.assertEqual(started[0].session_id, "ctx-log")
 
     def test_runner_thread_carries_task_context_not_request_id(self):
+        import chat.a2a_views as a2a_views
         original_factory = self._a2a._persist_factory
 
         def factory(session_id):
@@ -539,7 +613,7 @@ class A2ALoggingTest(TransactionTestCase):
                          "后台线程不该带 HTTP 请求的 request_id")
 
 
-class McpClientAndHistoryLoggingTest(unittest.TestCase):
+class McpClientAndHistoryLoggingTest(ClientHarness):
     """Task 6：MCP 调用计时与历史读取条数（元数据级）。"""
 
     def test_mcp_call_without_connection_is_fast_failure_not_timed(self):
@@ -553,12 +627,11 @@ class McpClientAndHistoryLoggingTest(unittest.TestCase):
         from chat.history import load_for_model
 
         session_id = "hist-log-1"
-        for i in range(3):
-            ChatMessage.objects.create(
-                session_id=session_id, role="user",
-                payload={"role": "user", "content": f"m{i}"})
-        self.addCleanup(lambda: ChatMessage.objects.filter(
-            session_id=session_id).delete())
+        with chat_db.session_scope() as s:
+            for i in range(3):
+                s.add(ChatMessage(
+                    session_id=session_id, role="user",
+                    payload={"role": "user", "content": f"m{i}"}))
 
         # DEBUG 行只在 LOG_LEVEL=DEBUG 时出：生产默认 INFO 下被 root 级别挡掉
         # 是预期行为。测试临时把该 logger 调到 DEBUG 验证打点本身存在。

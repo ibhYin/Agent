@@ -9,13 +9,14 @@
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase
-from django.utils import timezone
+from sqlalchemy import select
 
 from agent_engine.tools.digest import tool_digest
 
+from chat.db import utcnow
 from chat.models import MCPServerConfig
 from chat.views.mcp import _digest_state
+from tests.chat.base import ClientHarness
 
 
 def _tool(name, desc="正常描述", params=None):
@@ -27,7 +28,7 @@ def _tool(name, desc="正常描述", params=None):
     }
 
 
-class DigestTest(TestCase):
+class DigestTest(ClientHarness):
     def test_stable_and_order_insensitive(self):
         a = tool_digest([_tool("read"), _tool("write")])
         b = tool_digest([_tool("write"), _tool("read")])
@@ -49,7 +50,7 @@ class DigestTest(TestCase):
         self.assertEqual(tool_digest([]), tool_digest([]))
 
 
-class DigestStateTest(TestCase):
+class DigestStateTest(ClientHarness):
     def test_states(self):
         self.assertEqual(_digest_state(None, "abc"), "new")
         row = MCPServerConfig(name="svc", transport="stdio")
@@ -59,19 +60,17 @@ class DigestStateTest(TestCase):
         self.assertEqual(_digest_state(row, "xyz"), "changed")
 
 
-class ConfirmEndpointTest(TestCase):
+class ConfirmEndpointTest(ClientHarness):
     def setUp(self):
-        self.row = MCPServerConfig.objects.create(
-            name="svc", transport="stdio", command="echo")
+        super().setUp()
+        self.seed(MCPServerConfig(name="svc", transport="stdio", command="echo"))
+        self.row = self.one(select(MCPServerConfig))
         self.tools = [_tool("read"), _tool("write")]
         self.digest = tool_digest(self.tools)
 
     def _post(self, name="svc", digest=None):
-        from django.test import Client
-        resp = Client().post("/chat/mcp/confirm",
-                             content_type="application/json",
-                             data=f'{{"name": "{name}", "digest": "{digest or self.digest}"}}')
-        return resp
+        return self.client.post("/chat/mcp/confirm",
+                                json={"name": name, "digest": digest or self.digest})
 
     def _patch_connect(self, tools=None, fail=False):
         """把 MCPClient 打桩：构造成功，connect 返回固定清单（fail=True 时抛错）。
@@ -93,7 +92,7 @@ class ConfirmEndpointTest(TestCase):
         with self._patch_connect():
             resp = self._post()
         self.assertEqual(resp.status_code, 200)
-        self.row.refresh_from_db()
+        self.row = self.one(_select_row())
         self.assertEqual(self.row.tool_digest, self.digest)
         self.assertIsNotNone(self.row.tool_confirmed_at)
         self.assertEqual(resp.json()["digest_state"], "confirmed")
@@ -107,14 +106,14 @@ class ConfirmEndpointTest(TestCase):
         with self._patch_connect():
             resp = self._post(digest="0" * 64)
         self.assertEqual(resp.status_code, 409)
-        self.row.refresh_from_db()
+        self.row = self.one(_select_row())
         self.assertEqual(self.row.tool_digest, "")  # 未确认状态保持
 
     def test_connection_failure_502(self):
         with self._patch_connect(fail=True):
             resp = self._post()
         self.assertEqual(resp.status_code, 502)
-        self.row.refresh_from_db()
+        self.row = self.one(_select_row())
         self.assertEqual(self.row.tool_digest, "")
 
     def test_unknown_server_404(self):
@@ -122,13 +121,20 @@ class ConfirmEndpointTest(TestCase):
         self.assertEqual(resp.status_code, 404)
 
     def test_missing_fields_400(self):
-        from django.test import Client
-        resp = Client().post("/chat/mcp/confirm",
-                             content_type="application/json", data='{"name": "svc"}')
+        resp = self.client.post("/chat/mcp/confirm", json={"name": "svc"})
         self.assertEqual(resp.status_code, 400)
 
     def test_confirmed_at_is_recent(self):
         with self._patch_connect():
             self._post()
-        self.row.refresh_from_db()
-        self.assertLess(self.row.tool_confirmed_at - timezone.now(), timedelta(seconds=5))
+        self.row = self.one(_select_row())
+        self.assertLess(self.row.tool_confirmed_at - utcnow(), timedelta(seconds=5))
+
+
+def _select_row():
+    from sqlalchemy import select
+    return select(MCPServerConfig).where(MCPServerConfig.name == "svc")
+
+
+if __name__ == "__main__":
+    unittest.main()
