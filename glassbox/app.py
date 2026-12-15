@@ -70,6 +70,9 @@ def create_app() -> FastAPI:
     for router in routers:
         app.include_router(router)
 
+    from chat.a2a_views import router as a2a_router
+    app.include_router(a2a_router)
+
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         # 前端 api.js 从 data.error 提取错误文本，404/405 等框架级错误也要这个形状

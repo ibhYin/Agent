@@ -14,27 +14,40 @@
 所以外部 agent 的对话会出现在左栏，能在页面上接着聊。
 
 协议版本：**v1.0**。与 0.2.5 的差异见 agent_engine/a2a/protocol.py 顶部说明。
+
+线程纪律（对应 Django 时代的多线程 dev server）：
+- SendMessage 的阻塞等待（runner.wait 最长 180 秒）在端点的同步执行里，
+  starlette 把它放线程池跑，不占事件循环
+- sqlite 读库必须在请求线程；后台线程只写，且写穿回调带 locked 重试
+- 短会话即开即关（NullPool），不再需要手动关 Django 的线程局部连接
 """
 import json
 import logging
 import time
 
-from django.http import JsonResponse, StreamingHttpResponse
-from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
-
 import agent_engine.a2a.protocol as proto
+from agent_engine.a2a.server import TaskRunner, TaskStore  # noqa: E402  进程内共享
 from agent_engine.mcp.config import MCPHub
+from datetime import timezone as _tz
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse, StreamingResponse
 from glassbox.logging_kit import update_log_context
+from sqlalchemy import select, update as sa_update
+from sqlalchemy.exc import OperationalError
+from starlette.concurrency import run_in_threadpool
 
 from .crypto import decrypt_secret
+from .db import session_scope, utcnow
 from .history import load_for_model, maybe_compact
-from .models import ChatMessage, ChatSession, LLMConfig, load_db_specs
+from .models import AgentRun, ChatMessage, ChatSession, LLMConfig, load_db_specs
+from .views.responses import json_response
+from .views.stream import _sse_body
 
 logger = logging.getLogger(__name__)
 
-# 进程内共享：所有请求复用同一份任务表（写穿与水合回调见下面两个函数）
-from agent_engine.a2a.server import TaskRunner, TaskStore  # noqa: E402
+_UTC = _tz.utc
+
+router = APIRouter()
 
 
 def _llm_config() -> dict:
@@ -46,94 +59,86 @@ def _llm_config() -> dict:
     }
 
 
-def _persist_factory(session_id: str):
-    """把 A2A 任务的对话写进 ChatSession，这样页面上也能看到并接着聊。
+def _retry_on_locked(action):
+    """sqlite 并发写重试：locked 时退避三次（后台线程与请求线程都会碰库）。"""
+    for attempt in range(3):
+        try:
+            return action()
+        except OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt == 2:
+                raise
+            time.sleep(0.15 * (attempt + 1))
 
-    两个必须处理的细节：
-    1. 后台线程用完连接要主动关。Django 的连接是线程局部的，
-       线程结束后不关会一直占着 sqlite 文件锁。
-    2. sqlite 在并发写时容易 database table is locked，所以加重试。
-    """
+
+def _persist_factory(session_id: str):
+    """把 A2A 任务的对话写进 ChatSession，这样页面上也能看到并接着聊。"""
     def persist(message: dict) -> None:
         if not message or not message.get("role"):
             return
-        try:
-            from django.db import connection, OperationalError
-
-            for attempt in range(3):
-                try:
-                    ChatMessage.objects.create(
-                        session_id=session_id, role=message["role"], payload=message)
-                    ChatSession.objects.filter(session_id=session_id).update(
-                        updated_at=timezone.now())
-                    return
-                except OperationalError as exc:
-                    if "locked" not in str(exc).lower() or attempt == 2:
-                        raise
-                    time.sleep(0.15 * (attempt + 1))
-        finally:
-            from django.db import connection
-            connection.close()
+        def action():
+            with session_scope() as s:
+                s.add(ChatMessage(session_id=session_id,
+                                  role=message["role"], payload=message))
+                s.execute(
+                    sa_update(ChatSession)
+                    .where(ChatSession.session_id == session_id)
+                    .values(updated_at=utcnow()))
+        _retry_on_locked(action)
     return persist
 
 
 def _persist_task_run(snapshot: dict):
     """TaskStore 的写穿回调：任务快照落 AgentRun（断点续跑的持久化层）。
 
-    可能跑在请求线程，也可能跑在 A2A 执行线程——sqlite 写锁跨线程会撞，
-    套路与 _persist_factory 相同：locked 重试 + 用完关连接。
+    可能跑在请求线程，也可能跑在 A2A 执行线程——locked 重试见 _retry_on_locked。
     """
-    from django.db import connection, OperationalError
-
-    from .models import AgentRun
-
     checkpoint = snapshot.get("checkpoint") or {}
-    try:
-        for attempt in range(3):
-            try:
-                AgentRun.objects.update_or_create(
-                    run_id=snapshot["task_id"],
-                    defaults={
-                        "kind": "a2a",
-                        "session_id": (snapshot.get("context_id") or "")[:64],
-                        "state": snapshot.get("state") or "running",
-                        "error": snapshot.get("error") or "",
-                        "iteration": int(checkpoint.get("iteration") or 0),
-                        "usage": checkpoint.get("usage") or {},
-                        "artifacts": snapshot.get("artifacts") or [],
-                        "checkpoint": checkpoint,
-                        "history": snapshot.get("history") or [],
-                        "status_message": snapshot.get("status_message"),
-                    })
-                return
-            except OperationalError as exc:
-                if "locked" not in str(exc).lower() or attempt == 2:
-                    raise
-                time.sleep(0.15 * (attempt + 1))
-    finally:
-        connection.close()
+    values = {
+        "kind": "a2a",
+        "session_id": (snapshot.get("context_id") or "")[:64],
+        "state": snapshot.get("state") or "running",
+        "error": snapshot.get("error") or "",
+        "iteration": int(checkpoint.get("iteration") or 0),
+        "usage": checkpoint.get("usage") or {},
+        "artifacts": snapshot.get("artifacts") or [],
+        "checkpoint": checkpoint,
+        "history": snapshot.get("history") or [],
+        "status_message": snapshot.get("status_message"),
+    }
+
+    def action():
+        with session_scope() as s:
+            row = s.scalars(
+                select(AgentRun).where(AgentRun.run_id == snapshot["task_id"])).first()
+            if row is None:
+                s.add(AgentRun(run_id=snapshot["task_id"], **values))
+            else:
+                s.execute(sa_update(AgentRun).where(AgentRun.id == row.id)
+                          .values(**values))
+    _retry_on_locked(action)
 
 
 def _load_task_runs() -> list[dict]:
     """TaskStore 的水合回调：把库里的 A2A 任务快照读回来。
 
     重启后 GetTask / ListTasks 仍能查到旧任务；被打断的状态由启动清扫
-    （chat/apps.py）改成 interrupted，这里只读不写。
+    （glassbox/app.py 的 lifespan）改成 interrupted，这里只读不写。
     """
-    from django.db import connection
-
-    from .models import AgentRun
-
     try:
-        rows = list(AgentRun.objects.filter(kind="a2a").order_by("-updated_at")[:200])
+        with session_scope() as s:
+            rows = list(s.scalars(
+                select(AgentRun).where(AgentRun.kind == "a2a")
+                .order_by(AgentRun.updated_at.desc()).limit(200)))
     except Exception:
         logger.exception("读取 A2A 任务快照失败")
         return []
-    finally:
-        connection.close()
 
     snapshots = []
     for row in rows:
+        # Django 时代 ORM 返回的是 aware UTC datetime，.timestamp() 直接可用；
+        # SQLAlchemy 拿到的是 naive，必须按 UTC 补时区，否则差一个时区
+        created = row.created_at.replace(tzinfo=_UTC) if row.created_at else None
+        updated = row.updated_at.replace(tzinfo=_UTC) if row.updated_at else None
         snapshots.append({
             "task_id": row.run_id,
             "context_id": row.session_id,
@@ -143,8 +148,8 @@ def _load_task_runs() -> list[dict]:
             "history": row.history or [],
             "error": row.error or "",
             "checkpoint": row.checkpoint or {},
-            "created_at": row.created_at.timestamp() if row.created_at else None,
-            "updated_at": row.updated_at.timestamp() if row.updated_at else None,
+            "created_at": created.timestamp() if created else None,
+            "updated_at": updated.timestamp() if updated else None,
             "status_timestamp": (row.updated_at.strftime("%Y-%m-%dT%H:%M:%S.")
                                  + f"{row.updated_at.microsecond // 1000:03d}Z"
                                  ) if row.updated_at else None,
@@ -201,8 +206,14 @@ def _mcp_specs() -> list:
         return []
 
 
-def agent_card(request):
+@router.get("/agent-card.json")
+async def agent_card(request: Request):
     """AgentCard：给外部 agent 做能力发现。"""
+    return json_response(await run_in_threadpool(_agent_card_payload, request),
+                         ensure_ascii=False)
+
+
+def _agent_card_payload(request) -> dict:
     row = LLMConfig.singleton()
     model = row.model or ""
 
@@ -224,23 +235,30 @@ def agent_card(request):
     except Exception as exc:  # 卡片生成不该因为配置读不出来而失败
         logger.warning("AgentCard 读取 MCP 配置失败：%s", exc)
 
-    card = proto.build_agent_card(
-        base_url=request.build_absolute_uri("/"),
+    return proto.build_agent_card(
+        base_url=str(request.base_url),
         model_name=model,
         tool_names=tool_names,
         # 卡片只说"能做什么"；"怎么连我"放在文档地址里，客户端不用猜
-        documentation_url=request.build_absolute_uri("/a2a/guide"),
+        documentation_url=str(request.base_url) + "a2a/guide",
     )
-    return JsonResponse(card, json_dumps_params={"ensure_ascii": False})
 
 
-def connection_guide(request):
+@router.get("/a2a/guide")
+async def connection_guide(request: Request):
     """GET /a2a/guide：怎么规范地连上这个本地 agent。"""
-    guide = proto.build_connection_guide(request.build_absolute_uri("/"))
-    return JsonResponse(guide, json_dumps_params={"ensure_ascii": False})
+    guide = await run_in_threadpool(
+        proto.build_connection_guide, str(request.base_url))
+    return json_response(guide, ensure_ascii=False)
 
 
-def _check_version(request, request_id=None):
+@router.get("/.well-known/agent-card.json")
+async def a2a_well_known(request: Request):
+    """规范推荐位置：/.well-known/agent-card.json，重定向到正式地址。"""
+    return RedirectResponse("/agent-card.json", status_code=301)
+
+
+def _check_version(headers, request_id=None):
     """校验 A2A-Version 头。
 
     v1.0 §7.1：客户端必须带这个头；空头按 0.3 客户端对待。本服务只实现
@@ -249,7 +267,7 @@ def _check_version(request, request_id=None):
     request_id 传进来是为了让版本错误也回显 id —— 否则 JSON-RPC 客户端
     收到一条 id=null 的错误，无法和自己发出去的请求对上号。
     """
-    version = (request.headers.get("A2A-Version") or "").strip()
+    version = (headers.get("A2A-Version") or "").strip()
     if not version:
         return None  # 缺头放行
     # 规范要求 Major.Minor；主号不同就是不兼容版本
@@ -263,43 +281,51 @@ def _check_version(request, request_id=None):
     return None
 
 
-@csrf_exempt
-def a2a_endpoint(request):
-    """JSON-RPC 2.0 端点。"""
-    if request.method != "POST":
-        return JsonResponse(
-            {"error": "A2A 端点只接受 POST（JSON-RPC 2.0）；发现请看 /agent-card.json，"
-                      "连接方式请看 /a2a/guide"},
-            status=405,
-        )
+@router.post("/a2a")
+async def a2a_endpoint(request: Request):
+    """JSON-RPC 2.0 端点。阻塞等待（runner.wait 最长 180 秒）放线程池执行。"""
+    body = await request.body()
+    headers = request.headers
+    return await run_in_threadpool(_dispatch, headers, body)
 
+
+@router.get("/a2a")
+async def a2a_wrong_method(request: Request):
+    return json_response(
+        {"error": "A2A 端点只接受 POST（JSON-RPC 2.0）；发现请看 /agent-card.json，"
+                  "连接方式请看 /a2a/guide"},
+        status_code=405,
+    )
+
+
+def _dispatch(headers, body: bytes):
     try:
-        payload = json.loads(request.body or b"{}")
+        payload = json.loads(body or b"{}")
     except json.JSONDecodeError:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             None, proto.ERROR_PARSE, "请求体不是合法 JSON"))
 
     # JSON-RPC 2.0 §4：请求体必须是对象。数组（批量）与字面量在这里直接拒掉，
     # 否则下面 payload.get 会抛 AttributeError 变成 500。
     # 本服务不实现批量请求（v1.0 也没要求），明确报 Invalid Request。
     if not isinstance(payload, dict):
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             None, proto.ERROR_INVALID_REQUEST,
             "JSON-RPC 请求体必须是对象；本服务不支持批量请求"))
 
     # 版本校验放在解析之后：这样错误响应里能带回客户端自己的 id
-    version_error = _check_version(request, payload.get("id"))
+    version_error = _check_version(headers, payload.get("id"))
     if version_error is not None:
-        return JsonResponse(version_error, status=200)
+        return json_response(version_error, status_code=200)
 
     request_id = payload.get("id")
     method = payload.get("method", "")
     params = payload.get("params") or {}
     if not isinstance(method, str) or not method:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_INVALID_REQUEST, "缺少 method 字段"))
     if not isinstance(params, dict):
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_INVALID_PARAMS,
             "params 必须是对象（JSON-RPC 2.0 struct 形式）",
             [proto.bad_request([{"field": "params",
@@ -309,13 +335,13 @@ def a2a_endpoint(request):
     if canonical is None:
         legacy = proto.LEGACY_METHODS.get(method)
         if legacy:
-            return JsonResponse(proto.rpc_error(
+            return json_response(proto.rpc_error(
                 request_id, proto.ERROR_METHOD_NOT_FOUND,
                 f"方法名 {method} 属于 A2A 0.x；v1.0 已改名为 {legacy}",
                 [proto.error_info("METHOD_RENAMED", metadata={
                     "requested": method, "useInstead": legacy})],
             ))
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_METHOD_NOT_FOUND, f"不支持的方法：{method}"))
 
     # 请求级日志：只记方法与 JSON-RPC id，不记 params（里面是消息正文）
@@ -337,7 +363,7 @@ def a2a_endpoint(request):
         if canonical == "SubscribeToTask":
             # 声明了 streaming=true，但流重订阅没做。这里必须报 -32004
             # 而不是"方法不存在"：能力在卡片里声明过，缺的是这一项操作。
-            return JsonResponse(proto.rpc_error(
+            return json_response(proto.rpc_error(
                 request_id, proto.ERROR_UNSUPPORTED_OPERATION,
                 "本服务未实现 SubscribeToTask（流重订阅）；请用 GetTask 轮询",
                 [proto.error_info("UNSUPPORTED_OPERATION", metadata={"method": canonical})],
@@ -345,7 +371,7 @@ def a2a_endpoint(request):
         if canonical in proto.PUSH_NOTIFICATION_METHODS:
             # 卡片声明 pushNotifications=false（v1.0 §3.3.4 Capability Validation），
             # 相关的四个方法必须报 -32003，而不是当成不存在的方法。
-            return JsonResponse(proto.rpc_error(
+            return json_response(proto.rpc_error(
                 request_id, proto.ERROR_PUSH_NOT_SUPPORTED,
                 "本服务不支持推送通知（capabilities.pushNotifications = false）",
                 [proto.error_info("PUSH_NOTIFICATION_NOT_SUPPORTED",
@@ -354,17 +380,17 @@ def a2a_endpoint(request):
         if canonical == "GetExtendedAgentCard":
             # 同理：extendedAgentCard=false 时规范要求 -32004 UnsupportedOperation。
             # 只有"声明支持但没配置"才是 -32007，本服务声明的是不支持。
-            return JsonResponse(proto.rpc_error(
+            return json_response(proto.rpc_error(
                 request_id, proto.ERROR_UNSUPPORTED_OPERATION,
                 "本服务未配置扩展 AgentCard（capabilities.extendedAgentCard = false）",
                 [proto.error_info("UNSUPPORTED_OPERATION", metadata={"method": canonical})],
             ))
     except Exception as exc:
         logger.exception("A2A 处理 %s 失败", method)
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_INTERNAL, f"{type(exc).__name__}: {exc}"))
 
-    return JsonResponse(proto.rpc_error(
+    return json_response(proto.rpc_error(
         request_id, proto.ERROR_METHOD_NOT_FOUND, f"不支持的方法：{method}"))
 
 
@@ -509,10 +535,14 @@ def _prepare_task(request_id, params: dict):
     context_id = message.get("contextId") or params.get("contextId") or proto.new_id("ctx")
 
     # contextId → ChatSession：让外部 agent 的对话也能在页面上接着聊
-    session, created = ChatSession.objects.get_or_create(session_id=context_id[:64])
-    if created or not session.title:
-        session.title = user_text[:80]
-    session.save()
+    with session_scope() as s:
+        session = s.scalars(
+            select(ChatSession).where(ChatSession.session_id == context_id[:64])).first()
+        if session is None:
+            session = ChatSession(session_id=context_id[:64], title=user_text[:80])
+            s.add(session)
+        elif not session.title:
+            session.title = user_text[:80]
 
     # 历史：该会话已有消息，作为多轮上下文。
     # 与网页聊天共用同一套压缩逻辑（chat/history.py）：超预算先压一次最老的，
@@ -535,7 +565,7 @@ def _prepare_task(request_id, params: dict):
 def _handle_send(request_id, params: dict, streaming: bool):
     task, prepared, error = _prepare_task(request_id, params)
     if error:
-        return JsonResponse(error)
+        return json_response(error)
 
     # 任务级关联 ID：本请求线程（含后续续写/取消）与 runner 线程（经
     # log_context_setup）都带 task_id/session_id
@@ -552,12 +582,12 @@ def _handle_send(request_id, params: dict, streaming: bool):
 
     configuration = params.get("configuration") or {}
     if not isinstance(configuration, dict):
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_INVALID_PARAMS, "configuration 必须是对象"))
     # historyLength 是 optional int32：类型错了要报 InvalidParams，不能 500
     history_length, error = _optional_int(configuration, "historyLength", request_id)
     if error:
-        return JsonResponse(error)
+        return json_response(error)
     return_immediately = bool(configuration.get("returnImmediately"))
 
     # 统一在这里起线程（新建 / 续写），流式的 generator 只负责观测推送。
@@ -573,11 +603,11 @@ def _handle_send(request_id, params: dict, streaming: bool):
 
     if not streaming:
         if return_immediately:
-            return JsonResponse(proto.rpc_result(request_id, {
+            return json_response(proto.rpc_result(request_id, {
                 "task": task.to_dict(history_length)}))
         runner.wait(task, timeout=180)
         # v1.0：SendMessageResponse 是 oneof {task, message}，直接给 task
-        return JsonResponse(proto.rpc_result(request_id, {
+        return json_response(proto.rpc_result(request_id, {
             "task": task.to_dict(history_length)}))
 
     # 流式：SSE，每条 data 是一个完整 JSON-RPC 响应，result 是 StreamResponse
@@ -632,9 +662,9 @@ def _handle_send(request_id, params: dict, streaming: bool):
             STORE.save(task)
             yield envelope(proto.stream_status(task))
 
-    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
-    response["Cache-Control"] = "no-cache"
-    response["X-Accel-Buffering"] = "no"
+    response = StreamingResponse(_sse_body(stream()), media_type="text/event-stream")
+    response.headers["Cache-Control"] = "no-cache"
+    response.headers["X-Accel-Buffering"] = "no"
     return response
 
 
@@ -642,13 +672,13 @@ def _handle_task_get(request_id, params: dict):
     task_id = params.get("id") or params.get("taskId")
     task = STORE.get(task_id) if task_id else None
     if task is None:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_TASK_NOT_FOUND, f"任务不存在：{task_id}",
             [proto.error_info("TASK_NOT_FOUND", metadata={"taskId": str(task_id)})]))
     history_length, error = _optional_int(params, "historyLength", request_id)
     if error:
-        return JsonResponse(error)
-    return JsonResponse(proto.rpc_result(request_id, task.to_dict(history_length)))
+        return json_response(error)
+    return json_response(proto.rpc_result(request_id, task.to_dict(history_length)))
 
 
 def _handle_task_list(request_id, params: dict):
@@ -656,7 +686,7 @@ def _handle_task_list(request_id, params: dict):
     context_id = params.get("contextId")
     status = params.get("status")
     if status is not None and status not in proto.ALL_STATES:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_INVALID_PARAMS, f"status 不是合法的 TaskState：{status}",
             [proto.bad_request([{"field": "status",
                                  "description": "取值见 TaskState 枚举，例如 TASK_STATE_WORKING"}])]))
@@ -668,7 +698,7 @@ def _handle_task_list(request_id, params: dict):
 
     page_size, error = _optional_int(params, "pageSize", request_id, minimum=1)
     if error:
-        return JsonResponse(error)
+        return json_response(error)
     # proto 注释：缺省 50，最小 1，最大 100；超界按边界截断而不是报错
     page_size = max(1, min(page_size or 50, 100))
 
@@ -679,7 +709,7 @@ def _handle_task_list(request_id, params: dict):
         try:
             offset = max(0, int(token))
         except (TypeError, ValueError):
-            return JsonResponse(proto.rpc_error(
+            return json_response(proto.rpc_error(
                 request_id, proto.ERROR_INVALID_PARAMS, f"pageToken 不合法：{token}",
                 [proto.bad_request([{"field": "pageToken",
                                      "description": "必须是上一页返回的 nextPageToken"}])]))
@@ -688,11 +718,11 @@ def _handle_task_list(request_id, params: dict):
     next_offset = offset + len(page)
     history_length, error = _optional_int(params, "historyLength", request_id)
     if error:
-        return JsonResponse(error)
+        return json_response(error)
     # v1.0：includeArtifacts 默认 false，且此时必须**整字段省略**（见 to_dict）
     include_artifacts = bool(params.get("includeArtifacts"))
 
-    return JsonResponse(proto.rpc_result(request_id, {
+    return json_response(proto.rpc_result(request_id, {
         "tasks": [t.to_dict(history_length, include_artifacts=include_artifacts) for t in page],
         "nextPageToken": str(next_offset) if next_offset < total else "",
         "pageSize": page_size,
@@ -704,11 +734,11 @@ def _handle_task_cancel(request_id, params: dict):
     task_id = params.get("id") or params.get("taskId")
     task = STORE.get(task_id) if task_id else None
     if task is None:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_TASK_NOT_FOUND, f"任务不存在：{task_id}",
             [proto.error_info("TASK_NOT_FOUND", metadata={"taskId": str(task_id)})]))
     if task.terminal:
-        return JsonResponse(proto.rpc_error(
+        return json_response(proto.rpc_error(
             request_id, proto.ERROR_TASK_NOT_CANCELABLE,
             f"任务已结束（{task.state}），无法取消",
             [proto.error_info("TASK_NOT_CANCELABLE", metadata={"taskId": task.task_id,
@@ -719,10 +749,4 @@ def _handle_task_cancel(request_id, params: dict):
         "任务已按请求取消。", task_id=task.task_id, context_id=task.context_id))
     # 执行线程可能已经退出（如暂停等确认的任务），写穿保证取消状态落库
     STORE.save(task)
-    return JsonResponse(proto.rpc_result(request_id, task.to_dict()))
-
-
-def a2a_well_known(request):
-    """规范推荐位置：/.well-known/agent-card.json，重定向到正式地址。"""
-    from django.http import HttpResponseRedirect
-    return HttpResponseRedirect("/agent-card.json")
+    return json_response(proto.rpc_result(request_id, task.to_dict()))
