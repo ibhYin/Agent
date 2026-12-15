@@ -21,12 +21,23 @@
 - GET  /chat/skills            技能列表 + 各自的调用策略（设置面板用）
 - POST /chat/skills-mode       设置一个技能的调用策略（both/explicit/off）"""
 
-from .pages import mcp_page, architecture_data, architecture_page, index
-from .sessions import session_delete, session_rename, history, session_create, sessions
-from .tools import tools
-from .skills import skills, skill_mode_save
-from .config import config_save, current_config
-from .stream import chat_stream
-from .runs import orchestration_save, plan_confirm, resume_run, pending_run
-from .approvals import approve_tool
-from .mcp import mcp_status, mcp_confirm_tools, mcp_list, mcp_test_stored, mcp_test, mcp_delete, mcp_builtin, mcp_save, mcp_toggle
+from fastapi import APIRouter
+
+from .config import router as config_router
+from .mcp import router as mcp_router
+from .pages import router as pages_router
+from .runs import router as runs_router
+from .sessions import router as sessions_router
+from .skills import router as skills_router
+from .tools import router as tools_router
+
+# FastAPI 应用按域挂载；stream/approvals 的 SSE 端点在 P4 迁入，a2a 在 P5
+routers = [
+    pages_router,
+    sessions_router,
+    tools_router,
+    skills_router,
+    config_router,
+    runs_router,
+    mcp_router,
+]

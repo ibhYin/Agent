@@ -1,11 +1,18 @@
 """可用工具列表（本地 @tool + 外部 MCP，自动合并）。"""
+from fastapi import APIRouter, Request
+from sqlalchemy import select
 
-from django.http import JsonResponse
 from agent_engine.graph.react import _ensure_skills
-from agent_engine.mcp.config import MCPHub
+from agent_engine.mcp.config import MCPHub, load_specs
 from agent_engine.tools.registry import build_tools_schema
+from ..models import load_db_specs
+from .responses import json_response
 
-def tools(request):
+router = APIRouter()
+
+
+@router.get("/chat/tools")
+async def tools(request: Request, with_mcp: str = ""):
     """工具列表由装饰器注册表自动生成，新增 @tool 后前端无需改动。
 
     ?with_mcp=1 时把外部 MCP 服务的工具也连上列出来（设置面板用），
@@ -16,15 +23,17 @@ def tools(request):
     # 时列表会比聊过一次之后少一个工具，看起来像是"刷新一下数量变了"。
     _ensure_skills()
     local = build_tools_schema()
-    if request.GET.get("with_mcp") != "1":
-        return JsonResponse({"tools": local, "local_count": len(local), "mcp_count": 0, "mcp_errors": {}})
+    if with_mcp != "1":
+        return json_response({"tools": local, "local_count": len(local),
+                              "mcp_count": 0, "mcp_errors": {}})
 
-    hub = MCPHub(timeout=15.0)
+    # 数据库配置由宿主读好传入（引擎不感知存储，见 P1 解耦）
+    hub = MCPHub(specs=load_specs(db_specs=load_db_specs()), timeout=15.0)
     try:
         remote = hub.connect_all()
     finally:
         hub.close()
-    return JsonResponse({
+    return json_response({
         "tools": local + remote,
         "local_count": len(local),
         "mcp_count": len(remote),

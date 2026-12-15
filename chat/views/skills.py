@@ -1,14 +1,15 @@
 """技能列表与各技能的调用策略。"""
+from fastapi import APIRouter, Body, Request
 
-import json
-from django.http import JsonResponse
-from django.views.decorators.csrf import csrf_exempt
 from agent_engine.graph.react import _ensure_skills, get_skill_library
 from ..models import SkillMode
+from .responses import json_response
 
-from .common import _json_body
+router = APIRouter()
 
-def skills(request):
+
+@router.get("/chat/skills")
+async def skills(request: Request):
     """技能列表 + 各自的调用策略。设置面板的「技能」tab 用。
 
     与 /chat/tools 同理先调 _ensure_skills()：保证冷启动时技能已扫描、
@@ -24,28 +25,21 @@ def skills(request):
             "when": s.when,
             "mode": SkillMode.mode_for(s.slug),
         })
-    return JsonResponse({"skills": items})
+    return json_response({"skills": items})
 
 
-@csrf_exempt
-def skill_mode_save(request):
+@router.post("/chat/skills-mode")
+async def skill_mode_save(request: Request, data: dict = Body(default={})):
     """设置一个技能的调用策略。POST {"slug": "...", "mode": "both"|"explicit"|"off"}"""
-    if request.method != "POST":
-        return JsonResponse({"error": "仅支持 POST"}, status=405)
-    try:
-        data = _json_body(request)
-    except json.JSONDecodeError:
-        return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
-
     slug = str(data.get("slug", "")).strip()
     mode = str(data.get("mode", "")).strip()
     if not slug:
-        return JsonResponse({"error": "slug 不能为空"}, status=400)
+        return json_response({"error": "slug 不能为空"}, status_code=400)
     if mode not in ("both", "explicit", "off"):
-        return JsonResponse({"error": "mode 必须是 both / explicit / off"}, status=400)
+        return json_response({"error": "mode 必须是 both / explicit / off"}, status_code=400)
     # 只允许给已知技能设模式，防手滑拼出永远不生效的孤儿记录
     if get_skill_library().get(slug) is None:
-        return JsonResponse({"error": f"没有名为 {slug} 的技能"}, status=404)
+        return json_response({"error": f"没有名为 {slug} 的技能"}, status_code=404)
 
     SkillMode.set_mode(slug, mode)
-    return JsonResponse({"ok": True, "slug": slug, "mode": mode})
+    return json_response({"ok": True, "slug": slug, "mode": mode})

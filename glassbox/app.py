@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import update
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -65,13 +66,20 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "chat" / "static")),
               name="static")
 
-    from chat.views.pages import router as pages_router
-    app.include_router(pages_router)
+    from chat.views import routers
+    for router in routers:
+        app.include_router(router)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         # 前端 api.js 从 data.error 提取错误文本，404/405 等框架级错误也要这个形状
         return json_response({"error": str(exc.detail)}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        # 视图用 Body(default={}) 收请求体，走到这里几乎都是"body 不是合法 JSON"
+        # ——与 Django 时代 _json_body 抛 JSONDecodeError 后的 400 形状一致
+        return json_response({"error": "请求体不是合法 JSON"}, status_code=400)
 
     return app
 
