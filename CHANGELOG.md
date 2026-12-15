@@ -7,6 +7,16 @@
 
 ### 变更
 
+- **Web 框架从 Django 迁移到 FastAPI**（接口与行为 1:1 保留，前端一行未改）：
+  - 页面仍由服务端渲染（模板转 Jinja2 兼容子集），数据交互不变（JSON + SSE）
+  - SSE 断开检测改为 ASGI 原生：删除只对 runserver 生效的 socket 猴补丁
+    （`chat/disconnect.py`），新增 `_sse_body` 包裹层保证断开后收尾链一定执行
+  - 引擎与宿主的最后一处框架耦合移除：`agent_engine.mcp.config` 不再 import
+    `chat.models`，数据库 MCP 配置由宿主读好传入（`load_specs` 增加 `db_specs` 参数）
+  - 中间件、启动清扫、错误形状（`{"error": ...}`）、SSE 线格式与心跳逐条对应；
+    CSRF/auth/session 等 Django 未使用组件随迁移删除
+  - 新增「单进程约束」：工具审批与 A2A 任务队列依赖进程内存
+
 - 仓库目录按职责重排，行为不变：
   - 测试集中到顶层 `tests/`（`engine/`、`chat/`、`eval/`），文件名统一 `test` 开头
   - 引擎归组为 `graph/`（编排）、`tools/`、`memory/`、`mcp/`、`a2a/`
@@ -31,6 +41,17 @@
 
 - 升级后在 `/mcp` 页对内置的 `filesystem`、`sqlite` 服务各点一次「更新配置」：
   数据库里存的是旧的启动命令，不更新的话这两个服务的工具不会出现
+- Web 框架从 Django 换成 FastAPI，启动方式变化：
+
+  | 旧 | 新 |
+  |----|----|
+  | `python manage.py migrate` | 不需要了：应用启动时自动建表（现有 sqlite 原样复用） |
+  | `python manage.py runserver` | `uvicorn glassbox.app:app --host 127.0.0.1 --port 8000` |
+  | `python manage.py test` | `python -m unittest discover -s tests -t .` |
+  | `LOG_LEVEL=DEBUG python manage.py runserver` | `LOG_LEVEL=DEBUG uvicorn glassbox.app:app` |
+
+  已加密的 API Key 与全部历史数据无需迁移（表结构与加密派生逻辑逐字保留）；
+  服务必须单进程运行（工具审批与 A2A 任务队列依赖进程内存，uvicorn 不要加 `--workers`）。
 
 ## [0.1.0] - 2026-12-13
 

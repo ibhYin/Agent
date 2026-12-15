@@ -20,21 +20,22 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt
 
-      # 没有 .env 也必须能启动：CI 里永远不会有你的密钥文件，
+      # 没有 .env 也必须能构造应用：CI 里永远不会有你的密钥文件，
       # 这条顺带保证「配置缺失」走的是可读的错误提示，而不是 import 期崩溃
-      - name: Django 系统检查（无 .env 环境）
-        run: python manage.py check
+      - name: 应用可构造（无 .env 环境）
+        run: python -c "from glassbox.app import create_app; app = create_app(); print('routes:', len(app.routes))"
 
       # 跑全量：MCP（stdio + SSE + 内置服务 + 客户端）、Skill、ReAct 循环、
-      # A2A 协议与服务端、架构图数据校验、评测子系统（判定器 / 多轮 / 落盘）。
+      # A2A 协议与服务端、架构图数据校验、评测子系统（判定器 / 多轮 / 落盘）、
+      # Web 层（页面 / JSON / SSE / 断点恢复 / 日志契约）。
       # 用例在顶层 tests/ 下（engine / chat / eval）。文件名必须 test 开头：
-      # django 的测试发现规则只认 test*.py
+      # unittest 的发现规则只认 test*.py
       - name: 单元测试（全量）
         run: |
           set -o pipefail
-          python manage.py test -v 2 2>&1 | tee test-output.log
+          python -m unittest discover -s tests -t . -v 2 2>&1 | tee test-output.log
 
-      # 测试一个都没被发现时，manage.py test 照样报 OK——所以单独核对用例数。
+      # 测试一个都没被发现时，unittest 照样报 OK——所以单独核对用例数。
       # 下限只防"一个都没跑到"，不是精确数字：以后加用例不用改这里。
       - name: 用例数下限
         run: |
@@ -47,10 +48,10 @@ jobs:
       - name: 评测题库体检
         run: python -m eval --check
 
-      # 服务端不能依赖 Django：它要能被 Claude Desktop / 任意 MCP 客户端
+      # 服务端不能依赖任何 Web 框架：它要能被 Claude Desktop / 任意 MCP 客户端
       # 当作独立子进程拉起。这条在 import 期就会失败，比跑测试更早暴露耦合
-      - name: MCP 服务端不依赖 Django
-        run: python -c "import sys, agent_engine.mcp.server; assert 'django' not in sys.modules, 'MCP 服务端意外 import 了 Django'"
+      - name: MCP 服务端不依赖 Web 框架
+        run: python -c "import sys, agent_engine.mcp.server, agent_engine.mcp.config; banned = [m for m in ('django', 'fastapi') if m in sys.modules]; assert not banned, f'MCP 服务端意外 import 了 Web 框架: {banned}'"
 
       # paths.py 专门用来放 PROJECT_ROOT，就是为了不让独立的 MCP 进程读到 .env 里的 API Key
       # （config.py 在 import 时读 .env）

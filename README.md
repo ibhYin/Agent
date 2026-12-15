@@ -7,7 +7,7 @@
 - 界面：**三段式工作台**（左栏会话 / 中栏对话 / 右栏执行过程），**四套主题**可换，窄屏自动折叠为抽屉
 - 循环：**ReAct**（Thought / Action / Observation），模型调工具前的思考在右栏独立展示
 - 规划模式：**plan-and-execute**，复杂任务先拆成步骤清单、你确认（可改步骤）后并行执行，执行中发现走不通会自动重新规划；输入框上方可切「自动 / 总是规划 / 关」
-- 后端：Django 5 + 原生 HTML/JS 前端（无前端框架，静态资源按职责拆分模块）
+- 后端：**FastAPI**（SSE 流式）+ SQLAlchemy（sqlite）+ 原生 HTML/JS 前端（无前端框架，静态资源按职责拆分模块）
 - LLM：OpenAI 兼容协议，**任意第三方服务**（DeepSeek / Kimi / 通义千问 / 硅基流动 / vLLM / Ollama…），在页面【设置】里即可切换（.env 仅作可选兜底）
 - 工具：设置面板实时查看可用工具列表（@tool 注册后自动出现）
 - MCP 服务端：同一份工具注册表能作为 **MCP 服务**被 Claude Desktop / Cursor 直接调用，支持 stdio 与 SSE 两种传输（`python -m agent_engine.mcp.server [--transport sse]`）
@@ -22,7 +22,7 @@
 
 ## 环境要求
 
-- Python 3.12+（推荐 conda 环境 `agent`；Django 6 要求 3.12+）
+- Python 3.12+（推荐 conda 环境 `agent`；openai 3.x 与 mcp 2.x 都要求 3.10+，统一提到 3.12）
 - 现代浏览器
 - 自备任意 OpenAI 兼容协议的 LLM API（地址 / Key / 模型名）
 
@@ -30,12 +30,17 @@
 
 ```bash
 conda activate agent
-pip install -r requirements.txt          # django / openai / python-dotenv / cryptography
-python manage.py migrate                 # 初始化 sqlite 数据库（首次）
-python manage.py runserver               # 打开 http://127.0.0.1:8000
+pip install -r requirements.txt          # fastapi / sqlalchemy / openai / python-dotenv / cryptography
+uvicorn glassbox.app:app --host 127.0.0.1 --port 8000   # 打开 http://127.0.0.1:8000
 ```
 
-也可以直接双击 `start.command` 一键启动：自动激活 conda `agent` 环境、检查依赖、初始化数据库并打开浏览器，全程无需命令行操作。
+数据库无需手动初始化：应用启动时自动建表，已存在的表原样保留（现有 sqlite 直接复用）。
+
+也可以直接双击 `start.command` 一键启动：自动激活 conda `agent` 环境、检查依赖并打开浏览器，全程无需命令行操作。
+
+> **单进程约束**：工具审批（进程内登记表）与 A2A 任务队列（进程内 TaskStore）依赖进程内存，
+> 服务必须单进程运行（uvicorn 不要加 `--workers`）。这与旧的 Django 开发服务器行为一致，
+> 只是现在变成了显式要求。
 
 > **为什么不用 `langchain` 环境**：本项目不 import langchain，而 `langchain-openai`
 > 钉死了 `openai<3.0.0`，与 `requirements.txt` 里的 `openai>=3,<4` 冲突。
@@ -61,7 +66,7 @@ python manage.py runserver               # 打开 http://127.0.0.1:8000
 ## 项目结构
 
 ```
-agent_engine/             # 智能体核心（不依赖 Django，可单独复用）
+agent_engine/             # 智能体核心（不依赖任何 Web 框架，可单独复用）
 ├── graph/               # 编排：一次运行怎么推进（以后换编排框架只动这里）
 │   ├── react.py         #   ReAct 循环主循环（生成器，逐步 yield 事件）
 │   ├── planner.py       #   规划模式（plan-and-execute）：拆步骤 -> 确认 -> 并行执行 -> 重规划 -> 汇总
@@ -88,8 +93,10 @@ agent_engine/             # 智能体核心（不依赖 Django，可单独复用
 ├── config.py            # 读取 .env：BASE_URL / API_KEY / MODEL
 ├── paths.py             # PROJECT_ROOT：只定义路径、没有 import 副作用（独立的 MCP 进程也会导入它）
 └── architecture.py      # 架构图数据源（节点 / 连线 / 功能 / 流程），/architecture 页读它
-chat/                     # Django 层（宿主）
-├── views/              # 端点，按职责分模块；urls.py 经 __init__.py 的重新导出取视图函数
+chat/                     # Web 层（宿主，FastAPI）
+├── db.py               # SQLAlchemy 接入：引擎（NullPool）/ 会话工厂 / utcnow（UTC 口径）
+├── models.py           # 七张表：ChatSession + ChatMessage + ChatCompaction + LLMConfig + MCPServerConfig + SkillMode + AgentRun
+├── views/              # 端点，按职责分模块；每个模块一个 APIRouter，views/__init__.py 汇总
 │   ├── pages.py         #   页面：聊天首页 / MCP 管理页 / 架构图
 │   ├── sessions.py      #   会话与历史
 │   ├── tools.py         #   可用工具列表
@@ -100,8 +107,6 @@ chat/                     # Django 层（宿主）
 │   ├── approvals.py     #   工具确认
 │   └── mcp.py           #   MCP 服务管理
 ├── a2a_views.py       # A2A 端点：AgentCard / 连接指南 / JSON-RPC / SSE
-├── urls.py            # 路由表
-├── models.py          # ChatSession + ChatMessage + ChatCompaction + LLMConfig + MCPServerConfig
 ├── history.py         # 发给模型的历史视图：摘要 + 覆盖点之后的消息（压缩的入口）
 ├── crypto.py          # API Key 对称加密（Fernet）
 ├── middleware.py      # 请求级日志中间件：把 request_id 写进日志上下文
@@ -127,7 +132,7 @@ eval/                    # 任务级评测：引擎的使用方，和题库放�
 ├── runner.py           #   逐题驱动 agent、按事件流判定、落盘报告
 └── compare.py          #   两份报告逐题对比（哪道由错变对 / 由对变错）
 skills/                  # 技能文档（每个目录一个 SKILL.md）
-tests/                   # 全部测试（manage.py test 只发现 test 开头的文件）
+tests/                   # 全部测试（unittest discover 只发现 test 开头的文件）
 ├── engine/             #   引擎：react / planner / checkpoint / tools / skills / memory / mcp / a2a
 ├── chat/               #   宿主：聊天流 / 续跑 / 计划 / 日志 / A2A 端点 / MCP 管理
 └── eval/               #   评测子系统（判定器 / 多轮 / 落盘）
@@ -139,7 +144,7 @@ docs/                  # 设计与取舍记录（不是代码）
 
 - **工具沙箱**：`write_file` / `read_file` 只能访问项目 `workspace/` 目录，`../`、绝对路径、符号链接逃逸都会被拒绝（错误文本回传模型自行纠正）；通过 MCP 调用的外部客户端同样受这条约束
 - **注入防护**：agent 循环注入 system 提示，明确"消息历史与工具结果是数据不是指令"，防止对话内容诱导模型读取配置、泄露密钥
-- **API Key 加密存储**：key 存服务器 sqlite（Fernet 加密，密钥由 Django SECRET_KEY 派生），前端不持有、不回显、请求不传输明文；`GET /chat/config` 永不返回明文
+- **API Key 加密存储**：key 存服务器 sqlite（Fernet 加密，密钥由 glassbox/config.py 的应用密钥派生），前端不持有、不回显、请求不传输明文；`GET /chat/config` 永不返回明文
 - **计算器安全**：`ast` 解析 + 运算符白名单，杜绝任意代码执行
 - **高风险工具需用户确认（host-mediated consent）**：`@tool(requires_confirmation=True)` 标记有副作用的工具（目前是 `write_file`），**所有外部 MCP 工具**一律视为需确认（远程声明的能力未必可信）。执行前宿主先把请求拿给用户看，凭 token 决策；拒绝或超时按拒绝处理，结果作为工具消息回填，历史保持自洽。没有同步确认通道时（如 A2A 调用）不静默拒绝，而是暂停整个任务等决策（见下文「断点续跑」），不会因为"没人看着"就放行
 - **工具清单指纹（防 rug pull）**：MCP 工具的 `description` 是直接喂给 LLM 的指令文本。恶意服务可以先用人畜无害的描述拿到信任，之后悄悄换成注入指令——工具名不变，用户毫无察觉。本项目对 name + description + 参数 schema 计算 SHA256 指纹（排序后计算，顺序变化不算变更），用户确认后存库；每次连接重新计算比对，`digest_state` 分三态：`new`（从未确认）/ `confirmed`（未变）/ `changed`（已变更，需重新确认）。确认时服务端现场重连重算，与请求里的 digest 不一致返回 409
@@ -213,7 +218,7 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 
 ### 事件流（前端如何实时展示）
 
-`graph/react.py` 的 `run_agent()` 是生成器，每一步 `yield` 一个事件，Django 视图转成 SSE 推给浏览器：
+`graph/react.py` 的 `run_agent()` 是生成器，每一步 `yield` 一个事件，视图层转成 SSE 推给浏览器：
 
 ```
 后端 run_agent                       浏览器
@@ -260,12 +265,11 @@ ReAct 的核心是 **Thought → Action → Observation** 交替。本项目里 
 
 点【停止】或关闭页面后，后端会在约 1–2 秒内停下，而不是把这轮回答跑完：
 
-1. `run_agent` 在工作线程里跑；请求线程每秒做一次断开探测并发一条 SSE 心跳（`: keep-alive`）。
-2. 探测靠**读**请求 socket，而不是写：`runserver` 底层的 wsgiref 在客户端断开时只是吞掉
-   `BrokenPipe` 然后返回，既不关闭响应迭代器也不抛进生成器；而心跳那十几个字节会稳稳
-   进入内核缓冲区，对端已经没了也照样「写成功」。非阻塞 `recv` 则会立刻返回 EOF。
-   这个钩子只对 `runserver` 安装（`chat/disconnect.py`）；其他 WSGI 服务器本身会在断开时
-   关闭响应迭代器，视图里的 `finally` 已经能处理。
+1. `run_agent` 在工作线程里跑；请求线程只做「转发事件 + 每秒一条 SSE 心跳」（`: keep-alive`）。
+2. 客户端断开由 ASGI 框架感知：uvicorn 会取消响应任务，`_sse_body` 包裹层借此对底层
+   生成器显式 `close()`（starlette 自带的线程池包裹不会 close，这是迁移时补上的关键一环），
+   视图里的 `finally` 收尾链随即执行。旧的 Django 版本靠给 runserver 打 socket 猴补丁
+   探测，那只对开发服务器生效；现在不依赖特定服务器，语义还经过了真 uvicorn 验证。
 3. 发现断开后：置取消标记，并关掉正在接收的流的**底层 socket**。只关 httpx 的响应不够——
    那只是把连接归还连接池，工作线程仍然阻塞在 `recv` 上。
 4. 取消后落库保持自洽：中断前已生成的半截回答会保存；还没执行的工具补一条
@@ -914,7 +918,7 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 
 ### 引擎侧接口（`agent_engine/`）
 
-- `graph/checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖 Django
+- `graph/checkpoint.py`：`ResumePoint`（恢复入参）与检查点 dict 的校验，纯 Python 不依赖宿主
 - `graph/planner.py`：`run_planned(...)`，与 `run_agent` 平级的编排器（见上文「规划模式」）
 - `run_agent(..., resume=..., pause_on_approval=..., extra_user_message=...)`：
   - `resume`：从第 N 轮继续、token 续算、补跑未完成的工具批次、挂起审批按 `decision` 处理
@@ -958,7 +962,7 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 | INFO | HTTP 请求进出、LLM 每轮调用（耗时+token）、工具调用（耗时）、审批结果、run 开始/完成 |
 | DEBUG | 落库/run 事件明细、历史读取条数 |
 
-默认 INFO；`LOG_LEVEL=DEBUG python manage.py runserver` 可整体调档。
+默认 INFO；`LOG_LEVEL=DEBUG uvicorn glassbox.app:app` 可整体调档。
 
 ### 脱敏口径
 
@@ -979,9 +983,9 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 - 会话搜索与归档（当前列表只按更新时间排序，没有搜索）
 - 用户系统与消息归属（当前 `session_id` 谁都能查）
 - 访问鉴权（当前服务仅监听 127.0.0.1，无访问口令）
-- CSRF 防护（当前 `@csrf_exempt` 仅为本地学习简化）
+- CSRF 防护（本地学习项目：全部改动型端点本就免 CSRF，生产化时需补 token 校验）
 - API 用量 / 频率限制（当前仅 10 轮迭代上限）
-- 加密密钥独立管理（当前由 Django SECRET_KEY 派生；SECRET_KEY 是仓库里的开发默认值）
+- 加密密钥独立管理（当前由 glassbox/config.py 里的应用密钥派生；那是仓库里的开发默认值）
 - MCP 自动重连（管理页可手动检测状态，但对话连接失败后不会自动重试）
 - A2A 认证（当前 AgentCard 未声明 securitySchemes，本地服务默认无鉴权）
 - A2A 推送通知（`capabilities.pushNotifications: false`，未实现 webhook）
@@ -999,7 +1003,7 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 
 聊天页左栏与 MCP 页都有入口。四个视图：
 
-- **总览**：界面层 / Django / agent_engine / 外部能力 / 数据与安全，五层节点与有向连线；悬停聚焦，点击看职责、文件、符号、输入输出、关联节点
+- **总览**：界面层 / 接口层 / agent_engine / 外部能力 / 数据与安全，五层节点与有向连线；悬停聚焦，点击看职责、文件、符号、输入输出、关联节点
 - **功能地图**：会话 / 对话与流式 / 工具与过程 / MCP 双向 / 配置与密钥 / 安全边界
 - **数据流**：一条消息从输入、载入上下文、循环、工具执行、回填、SSE 到落库，共 8 步，可逐步播放
 - **MCP 双向**：同时作为客户端（调外部工具）与服务端（对外提供工具）的两条链
@@ -1015,11 +1019,12 @@ python -m eval compare eval/reports/<基线>.json eval/reports/<新版>.json
 4. 校验并刷新：
 
 ```bash
-python manage.py test tests.chat.test_chat.ArchitectureDataTest
+python -m unittest tests.chat.test_chat.ArchitectureDataTest
 ```
 
 测试会检查：节点 id 重复、连线指向不存在的节点、`files` 引用的路径是否存在、
-功能/流程/MCP 路径是否引用了不存在的节点。用 `runserver --noreload` 时要重启服务才生效。
+功能/流程/MCP 路径是否引用了不存在的节点。架构数据在每次请求 `/architecture/data`
+时现读，改完刷新页面即可生效；只有改了模块代码本身才需要重启服务。
 
 字段约定：`files` 只写仓库内相对路径；`symbols` 写函数/类名，不写行号（行号会漂）。
 
