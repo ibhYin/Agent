@@ -33,7 +33,7 @@ jobs:
       - name: 单元测试（全量）
         run: |
           set -o pipefail
-          python -m unittest discover -s tests -t . -v 2 2>&1 | tee test-output.log
+          python -m unittest discover -s tests -t . -v 2>&1 | tee test-output.log
 
       # 测试一个都没被发现时，unittest 照样报 OK——所以单独核对用例数。
       # 下限只防"一个都没跑到"，不是精确数字：以后加用例不用改这里。
