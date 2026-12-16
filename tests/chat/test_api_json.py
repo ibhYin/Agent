@@ -118,9 +118,14 @@ class HistoryPlansTest(APIBase):
 
 class ConfigTest(APIBase):
     def test_config_save_and_read(self):
-        fresh = client.get("/chat/config").json()
-        self.assertEqual(fresh["source"], ".env")          # worktree 没配过库
-        self.assertFalse(fresh["api_key_configured"])
+        # .env 是否配置过因机器而异（真实目录里有 .env、干净克隆没有）：
+        # 「两层来源」的断言在固定环境下做——桩掉 env 侧，视为未配置
+        from unittest.mock import patch
+        with patch("chat.views.config.config.get_config",
+                   return_value={"base_url": "", "api_key": "", "model": ""}):
+            fresh = client.get("/chat/config").json()
+            self.assertEqual(fresh["source"], ".env")
+            self.assertFalse(fresh["api_key_configured"])
 
         resp = client.post("/chat/config-save", json={
             "base_url": "http://127.0.0.1:18099", "model": "stub-model",

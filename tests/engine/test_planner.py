@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import agent_engine.graph.react as agent_mod
 import agent_engine.graph.planner as planner_mod
+from agent_engine.tools.registry import TOOL_REGISTRY
 from agent_engine.graph.checkpoint import ResumePoint
 
 from tests.engine.test_react import CFG, _Chunk, _Delta, _ToolCall, _client
@@ -83,7 +84,7 @@ class ExtraToolsTest(unittest.TestCase):
 
     def test_extra_tool_not_in_registry_without_param(self):
         """不传就没有这个工具：全局注册表不受影响。"""
-        self.assertNotIn("finish_step", agent_mod.TOOL_REGISTRY)
+        self.assertNotIn("finish_step", TOOL_REGISTRY)
         schema = agent_mod.build_tools_schema()
         self.assertNotIn("finish_step", [t["function"]["name"] for t in schema])
 
