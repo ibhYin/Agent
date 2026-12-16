@@ -51,7 +51,8 @@ jobs:
       # 服务端不能依赖任何 Web 框架：它要能被 Claude Desktop / 任意 MCP 客户端
       # 当作独立子进程拉起。这条在 import 期就会失败，比跑测试更早暴露耦合
       - name: MCP 服务端不依赖 Web 框架
-        run: python -c "import sys, agent_engine.mcp.server, agent_engine.mcp.config; banned = [m for m in ('django', 'fastapi') if m in sys.modules]; assert not banned, f'MCP 服务端意外 import 了 Web 框架: {banned}'"
+        run: |
+          python -c "import sys, agent_engine.mcp.server, agent_engine.mcp.config; banned = [m for m in ('django', 'fastapi') if m in sys.modules]; assert not banned, f'MCP 服务端意外 import 了 Web 框架: {banned}'"
 
       # paths.py 专门用来放 PROJECT_ROOT，就是为了不让独立的 MCP 进程读到 .env 里的 API Key
       # （config.py 在 import 时读 .env）
