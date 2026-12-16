@@ -19,7 +19,6 @@ from agent_engine.mcp.client import MCPClient, MCPServerSpec, _describe_error, m
 from agent_engine.mcp.config import (
     MCPHub,
     load_file_specs,
-    load_specs,
     merge_specs,
 )
 

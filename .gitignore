@@ -36,3 +36,6 @@ logs/
 
 # 隔离工作区（git worktree），各人本地生成
 .worktrees/
+
+# macOS 桌面元数据
+.DS_Store

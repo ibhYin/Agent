@@ -10,7 +10,7 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 
 import chat.db as chat_db
-from chat.models import ChatMessage, SkillMode
+from chat.models import SkillMode
 from tests.chat.base import ClientHarness
 from tests.chat.test_plan import plain_planner
 

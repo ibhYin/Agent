@@ -11,7 +11,6 @@ LLM 一律桩掉，绝不往 LLMConfig 写桩配置。其他宿主测试文件�
 也定义在这里：它是"不规划、直接转给普通循环"的编排器桩，让那些只关心普通
 循环的旧用例不必各自再写一份。
 """
-import json
 from datetime import timedelta
 from unittest.mock import patch
 

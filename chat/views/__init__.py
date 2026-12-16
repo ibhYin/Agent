@@ -21,7 +21,6 @@
 - GET  /chat/skills            技能列表 + 各自的调用策略（设置面板用）
 - POST /chat/skills-mode       设置一个技能的调用策略（both/explicit/off）"""
 
-from fastapi import APIRouter
 
 from .approvals import router as approvals_router
 from .config import router as config_router

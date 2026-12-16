@@ -12,7 +12,6 @@ LLM 一律用假客户端/假生成器桩，配置以 dict 传参——**绝不*
 patch server 模块直连导入的 run_agent + join_all 收尾，防后台线程撞 sqlite 写锁。
 """
 import asyncio
-import json
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -24,7 +23,7 @@ from agent_engine.a2a import server as a2a_server
 from agent_engine.graph.checkpoint import ResumePoint
 
 import chat.db as chat_db
-from chat.models import AgentRun, ChatMessage
+from chat.models import AgentRun
 from chat.views import stream as stream_mod
 from glassbox.app import sweep_stale_runs
 

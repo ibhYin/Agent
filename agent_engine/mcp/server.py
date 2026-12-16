@@ -68,7 +68,6 @@ def _make_handlers(registry: dict):
         if caps is None or caps.elicitation is None:
             return None
 
-        from ..tools.registry import _func_of
 
         entry = registry.get(name)
         is_dangerous = bool(entry[1].get("dangerous")) if isinstance(entry, tuple) else False

@@ -4,7 +4,6 @@
 不联网、不调真模型。脱敏口径在这里把关：参数、结果、回答正文
 一律不出现在任何日志记录里。
 """
-import logging
 import threading
 import unittest
 from unittest.mock import patch

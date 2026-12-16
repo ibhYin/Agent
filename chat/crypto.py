@@ -1,7 +1,7 @@
 """API Key 等敏感字段的对称加密（Fernet）。
 
-密钥从 glassbox.config.SECRET_KEY 派生（Django 时代是 django.conf.settings，
-字面量原样搬运），零额外配置。本机单用户场景下这层加密是
+密钥从 glassbox.config.SECRET_KEY 派生（字面量沿用迁移前的开发密钥），
+零额外配置。本机单用户场景下这层加密是
 纵深防御：主要目标是 key 不落浏览器、不进网络请求、不出现明文日志。
 """
 import base64

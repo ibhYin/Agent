@@ -1,5 +1,5 @@
 """P2 应用骨架单测：页面路由、静态托管、错误形状、日志头、启动清扫。"""
-import re
+
 import tempfile
 import unittest
 from pathlib import Path

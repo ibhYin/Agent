@@ -10,7 +10,6 @@
 「孤儿消息也能正常建会话」的行为保留在下面。）
 """
 import asyncio
-import json
 import sys
 import tempfile
 from pathlib import Path

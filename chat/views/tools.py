@@ -1,6 +1,5 @@
 """可用工具列表（本地 @tool + 外部 MCP，自动合并）。"""
 from fastapi import APIRouter, Request
-from sqlalchemy import select
 
 from agent_engine.graph.react import _ensure_skills
 from agent_engine.mcp.config import MCPHub, load_specs

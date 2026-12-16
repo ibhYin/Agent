@@ -8,7 +8,6 @@
 """
 import logging.config
 import os
-from pathlib import Path
 
 from glassbox.config import BASE_DIR
 

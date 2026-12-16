@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 import chat.db as chat_db
 from chat.crypto import decrypt_secret, encrypt_secret
-from chat.db import init_db, make_engine, utcnow
+from chat.db import init_db, make_engine
 from chat.history import load_for_model
 from chat.models import (AgentRun, ChatCompaction, ChatMessage, ChatSession,
                          LLMConfig, MCPServerConfig, SkillMode, load_db_specs)

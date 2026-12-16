@@ -8,7 +8,6 @@
 迭代预算（MAX_ITERATIONS）跨中断连续也是这里重点验证的部分：
 恢复不是"新的一次运行"，预算不能重置。
 """
-import threading
 import unittest
 from unittest.mock import patch
 

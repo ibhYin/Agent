@@ -11,9 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import agent_engine.graph.react as agent_mod
-from agent_engine.tools.skills import Skill, SkillLibrary
+from agent_engine.tools.skills import SkillLibrary
 
-from agent_engine.paths import PROJECT_ROOT
 
 
 def _make_library(tmp: Path) -> SkillLibrary:

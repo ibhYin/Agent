@@ -31,7 +31,7 @@ from .checkpoint import ResumePoint, make_checkpoint
 from ..memory.context import keep_recent, prune_tool_bodies
 from ..tools.skills import SkillLibrary, load_skill_tool
 from ..approvals import ApprovalCoordinator
-from ..tools.registry import (TOOL_REGISTRY, build_tools_schema, execute_tool, execute_tool_result,
+from ..tools.registry import (build_tools_schema, execute_tool, execute_tool_result,
                     requires_confirmation)
 
 MAX_ITERATIONS = 10

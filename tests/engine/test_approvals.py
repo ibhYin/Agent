@@ -8,7 +8,6 @@
 
 以及本地工具的 requires_confirmation 标记本身。
 """
-import json
 import threading
 import unittest
 from unittest.mock import patch
