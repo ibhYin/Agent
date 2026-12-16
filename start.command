@@ -36,22 +36,22 @@ echo "[2/3] 依赖检查完成"
 # ---------- 3. 端口检查并启动 ----------
 # 单进程是硬约束：工具审批（进程内登记表）与 A2A 任务队列（进程内 TaskStore）
 # 都依赖进程内存，不能用 --workers 起多份
-if lsof -i :8000 >/dev/null 2>&1; then
-    echo "[错误] 端口 8000 已被占用，可能已有服务在运行"
-    echo "      请先关闭旧服务，或改用：uvicorn glassbox.app:app --host 127.0.0.1 --port 8001"
+if lsof -i :3002 >/dev/null 2>&1; then
+    echo "[错误] 端口 3002 已被占用，可能已有服务在运行"
+    echo "      请先关闭旧服务，或改用：uvicorn glassbox.app:app --host 127.0.0.1 --port 3003"
     read "?按回车键退出..."
     exit 1
 fi
 
 echo "----------------------------------------------"
-echo "  服务已启动：http://127.0.0.1:8000"
+echo "  服务已启动：http://127.0.0.1:3002"
 echo "  首次使用：页面右上角【设置】→ 填入 LLM 配置"
 echo "  停止服务：按 Ctrl+C"
 echo "----------------------------------------------"
 echo ""
 
-(sleep 2 && open http://127.0.0.1:8000) &
-python -m uvicorn glassbox.app:app --host 127.0.0.1 --port 8000 --no-access-log
+(sleep 2 && open http://127.0.0.1:3002) &
+python -m uvicorn glassbox.app:app --host 127.0.0.1 --port 3002 --no-access-log
 
 echo ""
 echo "服务已停止"

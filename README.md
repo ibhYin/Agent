@@ -31,7 +31,7 @@
 ```bash
 conda activate agent
 pip install -r requirements.txt          # fastapi / sqlalchemy / openai / python-dotenv / cryptography
-uvicorn glassbox.app:app --host 127.0.0.1 --port 8000   # 打开 http://127.0.0.1:8000
+uvicorn glassbox.app:app --host 127.0.0.1 --port 3002   # 打开 http://127.0.0.1:3002
 ```
 
 数据库无需手动初始化：应用启动时自动建表，已存在的表原样保留（现有 sqlite 直接复用）。
@@ -565,9 +565,9 @@ v1.0 相对 0.2.5 是破坏性变更，**旧客户端不能直接用**：
 ### 端点
 
 ```bash
-curl http://127.0.0.1:8000/agent-card.json              # 能力发现
-curl http://127.0.0.1:8000/.well-known/agent-card.json # 302 到上面那个
-curl http://127.0.0.1:8000/a2a/guide                   # 怎么连我（机器可读）
+curl http://127.0.0.1:3002/agent-card.json              # 能力发现
+curl http://127.0.0.1:3002/.well-known/agent-card.json # 301 到上面那个
+curl http://127.0.0.1:3002/a2a/guide                   # 怎么连我（机器可读）
 ```
 
 卡片里的 `documentationUrl` 就指向 `/a2a/guide`：它把方法名、JSON-RPC 信封、
@@ -577,7 +577,7 @@ SSE 形态、版本头、未实现的方法、`contextId` 语义全部写死成 
 ### JSON-RPC 方法（v1.0 方法名）
 
 ```bash
-curl -X POST http://127.0.0.1:8000/a2a \
+curl -X POST http://127.0.0.1:3002/a2a \
   -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -d '{
   "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
   "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
@@ -648,7 +648,7 @@ from google.protobuf import json_format
 from a2a.client import ClientFactory, ClientConfig
 from a2a.types import AgentCard, SendMessageRequest, Part, Role
 
-raw = httpx.get("http://127.0.0.1:8000/agent-card.json").json()
+raw = httpx.get("http://127.0.0.1:3002/agent-card.json").json()
 card = AgentCard(); json_format.ParseDict(raw, card)      # ProtoJSON 解析
 cfg = ClientConfig(streaming=True, httpx_client=httpx.AsyncClient(timeout=180.0))
 client = ClientFactory(config=cfg).create(card)

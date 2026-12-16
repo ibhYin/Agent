@@ -46,12 +46,15 @@
   | 旧 | 新 |
   |----|----|
   | `python manage.py migrate` | 不需要了：应用启动时自动建表（现有 sqlite 原样复用） |
-  | `python manage.py runserver` | `uvicorn glassbox.app:app --host 127.0.0.1 --port 8000` |
+  | `python manage.py runserver` | `uvicorn glassbox.app:app --host 127.0.0.1 --port 3002` |
   | `python manage.py test` | `python -m unittest discover -s tests -t .` |
   | `LOG_LEVEL=DEBUG python manage.py runserver` | `LOG_LEVEL=DEBUG uvicorn glassbox.app:app` |
 
   已加密的 API Key 与全部历史数据无需迁移（表结构与加密派生逻辑逐字保留）；
   服务必须单进程运行（工具审批与 A2A 任务队列依赖进程内存，uvicorn 不要加 `--workers`）。
+- **默认端口从 8000 改为 3002**（`start.command` 与 README 同步更新）：
+  书签、脚本里指向 `127.0.0.1:8000` 的地址要改成 `127.0.0.1:3002`；
+  A2A 参考客户端（`agent_engine/a2a/client.py`）的默认连接地址已同步
 - 可选清理：库里残留的 Django 系统表（`auth_*`、`django_*`）已无用途，
   跑 `scripts/cleanup_django_tables.sh` 可先备份再删掉（业务表不动）
 

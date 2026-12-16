@@ -28,7 +28,7 @@ from agent_engine.tools.registry import TOOL_REGISTRY
 
 
 def _free_port() -> int:
-    """让内核分配一个空闲端口，避免和本机其他服务（8000/8020/8022）撞车。"""
+    """让内核分配一个空闲端口，避免和本机其他服务（3002/8020/8022）撞车。"""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]

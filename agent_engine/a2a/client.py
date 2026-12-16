@@ -16,7 +16,7 @@ VERSION = "1.0"
 
 
 class A2AClient:
-    def __init__(self, base_url: str = "http://127.0.0.1:8000", timeout: float = 180.0):
+    def __init__(self, base_url: str = "http://127.0.0.1:3002", timeout: float = 180.0):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._id = 0
