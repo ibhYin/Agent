@@ -5,10 +5,10 @@ from agent_engine.graph.react import _ensure_skills, get_skill_library
 from ..models import SkillMode
 from .responses import json_response
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.get("/chat/skills")
+@router.get("/skills")
 async def skills(request: Request):
     """技能列表 + 各自的调用策略。设置面板的「技能」tab 用。
 
@@ -28,7 +28,7 @@ async def skills(request: Request):
     return json_response({"skills": items})
 
 
-@router.post("/chat/skills-mode")
+@router.post("/skills-mode")
 async def skill_mode_save(request: Request, data: dict = Body(default={})):
     """设置一个技能的调用策略。POST {"slug": "...", "mode": "both"|"explicit"|"off"}"""
     slug = str(data.get("slug", "")).strip()

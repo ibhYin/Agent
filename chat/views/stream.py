@@ -36,7 +36,7 @@ from .responses import json_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 # SSE 心跳间隔：转发线程最多这么久就发一条心跳
 HEARTBEAT_SECONDS = 1.0
@@ -345,7 +345,7 @@ def load_specs_safe():
         return []
 
 
-@router.post("/chat/stream")
+@router.post("/stream")
 async def chat_stream(request: Request, data: dict = Body(default={})):
     session_id = str(data.get("session_id", ""))[:64].strip()
     user_text = str(data.get("message", "")).strip()

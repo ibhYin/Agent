@@ -7,10 +7,10 @@ from agent_engine.tools.registry import build_tools_schema
 from ..models import load_db_specs
 from .responses import json_response
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.get("/chat/tools")
+@router.get("/tools")
 async def tools(request: Request, with_mcp: str = ""):
     """工具列表由装饰器注册表自动生成，新增 @tool 后前端无需改动。
 

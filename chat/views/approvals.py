@@ -10,10 +10,10 @@ from .stream import _approval_lock
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.post("/chat/approve")
+@router.post("/approve")
 async def approve_tool(request: Request, data: dict = Body(default={})):
     """用户对一次待确认的工具调用做出决策。
 

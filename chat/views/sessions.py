@@ -8,10 +8,10 @@ from ..db import session_scope
 from ..models import AgentRun, ChatCompaction, ChatMessage, ChatSession
 from .responses import json_response
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.get("/chat/history")
+@router.get("/history")
 async def history(request: Request, session_id: str = ""):
     with session_scope() as s:
         rows = list(s.scalars(
@@ -76,7 +76,7 @@ def _turn_count(session_id: str) -> int:
                    ChatMessage.role == "user")) or 0
 
 
-@router.get("/chat/sessions")
+@router.get("/sessions")
 async def sessions(request: Request):
     """会话列表，最近活跃的在前。"""
     with session_scope() as s:
@@ -85,7 +85,7 @@ async def sessions(request: Request):
     return json_response({"sessions": [_session_dict(s) for s in rows]})
 
 
-@router.post("/chat/sessions/create")
+@router.post("/sessions/create")
 async def session_create(request: Request, data: dict = Body(default={})):
     title = str(data.get("title", "")).strip()[:80]
     with session_scope() as s:
@@ -95,7 +95,7 @@ async def session_create(request: Request, data: dict = Body(default={})):
     return json_response({"ok": True, "session": _session_dict(session)})
 
 
-@router.post("/chat/sessions/rename")
+@router.post("/sessions/rename")
 async def session_rename(request: Request, data: dict = Body(default={})):
     session_id = str(data.get("session_id", "")).strip()
     title = str(data.get("title", "")).strip()[:80]
@@ -112,7 +112,7 @@ async def session_rename(request: Request, data: dict = Body(default={})):
     return json_response({"ok": True})
 
 
-@router.post("/chat/sessions/delete")
+@router.post("/sessions/delete")
 async def session_delete(request: Request, data: dict = Body(default={})):
     session_id = str(data.get("session_id", "")).strip()
     if not session_id:

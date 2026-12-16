@@ -8,10 +8,10 @@ from ..db import session_scope
 from ..models import LLMConfig
 from .responses import json_response
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.get("/chat/config")
+@router.get("/config")
 async def current_config(request: Request):
     """返回当前生效配置（数据库优先，空值回退 .env）；api_key 只返回是否已配置，绝不回传明文。"""
     db_config = LLMConfig.singleton()
@@ -25,7 +25,7 @@ async def current_config(request: Request):
     })
 
 
-@router.post("/chat/config-save")
+@router.post("/config-save")
 async def config_save(request: Request, data: dict = Body(default={})):
     with session_scope() as s:
         db_config = s.scalars(select(LLMConfig).limit(1)).first()

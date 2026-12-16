@@ -16,7 +16,7 @@ from .responses import json_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
 def _spec_to_dict(spec: MCPServerSpec, source: str) -> dict:
@@ -49,7 +49,7 @@ def _cwd_problem(spec: MCPServerSpec) -> str:
     return ""
 
 
-@router.get("/chat/mcp")
+@router.get("/mcp")
 async def mcp_list(request: Request):
     """列出所有服务：数据库的在前（可编辑），文件的在后（只读）。"""
     with session_scope() as s:
@@ -59,7 +59,7 @@ async def mcp_list(request: Request):
     return json_response({"servers": db_specs + file_specs})
 
 
-@router.post("/chat/mcp/save")
+@router.post("/mcp/save")
 async def mcp_save(request: Request, data: dict = Body(default={})):
     spec = MCPServerSpec.from_dict(data)
     error = spec.validate()
@@ -108,7 +108,7 @@ async def mcp_save(request: Request, data: dict = Body(default={})):
     return json_response({"ok": True, "created": created, "name": existing.name})
 
 
-@router.post("/chat/mcp/delete")
+@router.post("/mcp/delete")
 async def mcp_delete(request: Request, data: dict = Body(default={})):
     name = str(data.get("name", "")).strip()
     with session_scope() as s:
@@ -123,7 +123,7 @@ async def mcp_delete(request: Request, data: dict = Body(default={})):
     return json_response({"ok": True})
 
 
-@router.post("/chat/mcp/test")
+@router.post("/mcp/test")
 async def mcp_test(request: Request, data: dict = Body(default={})):
     """试连一个服务并列出工具，用于设置面板的"测试连接"。"""
     spec = MCPServerSpec.from_dict(data)
@@ -147,7 +147,7 @@ async def mcp_test(request: Request, data: dict = Body(default={})):
         client.close()
 
 
-@router.get("/chat/mcp/builtin")
+@router.get("/mcp/builtin")
 async def mcp_builtin(request: Request):
     """内置本地 MCP 目录（文件系统 / SQLite），并标注是否已经添加过。
 
@@ -172,7 +172,7 @@ async def mcp_builtin(request: Request):
     return json_response({"builtins": items})
 
 
-@router.post("/chat/mcp/confirm")
+@router.post("/mcp/confirm")
 async def mcp_confirm_tools(request: Request, data: dict = Body(default={})):
     """用户确认一个服务当前的工具清单（rug pull 防护的确认动作）。
 
@@ -225,7 +225,7 @@ async def mcp_confirm_tools(request: Request, data: dict = Body(default={})):
                           "tool_confirmed_at": confirmed_at.isoformat()})
 
 
-@router.post("/chat/mcp/toggle")
+@router.post("/mcp/toggle")
 async def mcp_toggle(request: Request, data: dict = Body(default={})):
     """启用 / 停用一个数据库里的服务；mcp.json 的只读，不能从页面停用。"""
     name = str(data.get("name", "")).strip()
@@ -241,7 +241,7 @@ async def mcp_toggle(request: Request, data: dict = Body(default={})):
     return json_response({"ok": True, "name": name, "enabled": enabled})
 
 
-@router.post("/chat/mcp/test-stored")
+@router.post("/mcp/test-stored")
 async def mcp_test_stored(request: Request, data: dict = Body(default={})):
     """按名字测试一个已保存的服务（会带上数据库里的 env，不回传 env 本身）。"""
     name = str(data.get("name", "")).strip()
@@ -287,7 +287,7 @@ def _tool_digest_payload(name: str, tools: list[dict]) -> dict:
             "tool_confirmed_at": row.tool_confirmed_at.isoformat() if (row and row.tool_confirmed_at) else None}
 
 
-@router.get("/chat/mcp/status")
+@router.get("/mcp/status")
 async def mcp_status(request: Request):
     """逐个连接已启用的服务，返回状态、耗时与工具清单（管理页初次加载用）。
 

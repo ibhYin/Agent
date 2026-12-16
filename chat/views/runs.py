@@ -17,10 +17,10 @@ from .stream import _stream_agent_run
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(prefix="/chat")
 
 
-@router.get("/chat/runs/pending")
+@router.get("/runs/pending")
 async def pending_run(request: Request, session_id: str = ""):
     """GET /chat/runs/pending?session_id=...：会话最近一条可恢复的运行。
 
@@ -44,7 +44,7 @@ async def pending_run(request: Request, session_id: str = ""):
     }})
 
 
-@router.post("/chat/runs/resume")
+@router.post("/runs/resume")
 async def resume_run(request: Request, data: dict = Body(default={})):
     """POST /chat/runs/resume {"run_id"}：从断点恢复一次被中断的运行。
 
@@ -68,7 +68,7 @@ async def resume_run(request: Request, data: dict = Body(default={})):
                             mode=run_session.orchestration if run_session else "auto")
 
 
-@router.post("/chat/runs/plan-confirm")
+@router.post("/runs/plan-confirm")
 async def plan_confirm(request: Request, data: dict = Body(default={})):
     """POST /chat/runs/plan-confirm {"run_id", "approved", "steps"?}：对一份待确认的计划表态。
 
@@ -119,7 +119,7 @@ async def plan_confirm(request: Request, data: dict = Body(default={})):
                             mode=run_session.orchestration if run_session else "auto")
 
 
-@router.post("/chat/orchestration")
+@router.post("/orchestration")
 async def orchestration_save(request: Request, data: dict = Body(default={})):
     """POST /chat/orchestration {"session_id", "mode": "auto"|"plan"|"off"}：设置会话的规划模式。"""
     session_id = str(data.get("session_id", "")).strip()

@@ -32,7 +32,8 @@ from .skills import router as skills_router
 from .stream import router as stream_router
 from .tools import router as tools_router
 
-# FastAPI 应用按域挂载；a2a 端点在 P5 迁入
+# FastAPI 应用按域挂载：业务 API 统一挂在 prefix="/chat" 下（上面列的是
+# 最终 URL），页面路由与 a2a 路由无共同前缀、不加 prefix；a2a 端点在 P5 迁入
 routers = [
     pages_router,
     sessions_router,
