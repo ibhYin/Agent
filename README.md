@@ -1,6 +1,10 @@
 # Agent｜LLM Agent 应用与 MCP 接入
 
 [![CI](https://github.com/ibhYin/Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ibhYin/Agent/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-SSE%20流式-009688?logo=fastapi&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-服务端%20·%20客户端-412991)
+![A2A](https://img.shields.io/badge/Agent2Agent-v1.0-8B5CF6)
 
 从零手写的带网页聊天界面的 LLM Agent：模型思考 → 调用工具 → 结果回传 → 最终回答，**每一步实时可见**。既能把自己的工具作为 MCP 服务对外暴露，也能调用外部 MCP 服务。
 
