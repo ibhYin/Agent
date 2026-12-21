@@ -1,0 +1,33 @@
+# 纯静态站点：交互式课程（agent-course/index.html 单文件）+ 落地页。
+# Pages 用 workflow 发布模式：仓库 Settings 已是 build_type=workflow，本工作流即发布源。
+# 与 ci.yml 互不相干：本目录没有 Python，Python CI 不碰它。
+name: deploy-site
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建站点（单文件课程原样拷贝）
+        run: |
+          mkdir -p site/agent-course
+          cp landing/index.html site/index.html
+          cp agent-course/index.html site/agent-course/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
