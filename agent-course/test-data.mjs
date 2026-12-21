@@ -227,7 +227,7 @@ if (COURSE) {
   check('共 20 课', COURSE.length === 20, `实际 ${COURSE.length}`);
   const open = COURSE.filter((l) => l && !l.wip).map((l) => l.id).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
   check('可学的课从第 1 课起连续，后面全是建设中', open.every((id, i) => id === `l${i + 1}`), `实际 ${JSON.stringify(open)}`);
-  if (STRICT) check('阶段 1：第 1 课可学', open.join() === 'l1', `实际 ${open.join()}`);
+  if (STRICT) check('阶段 1：从第 1 课起连续可学', open.length > 0 && open[0] === 'l1' && open.every((id, i) => id === `l${i + 1}`), `实际 ${open.join()}`);
   const errs = validateCourse(COURSE);
   check('铁律校验通过', errs.length === 0, JSON.stringify(errs, null, 2));
 }

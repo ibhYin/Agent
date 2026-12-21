@@ -588,8 +588,302 @@ const COURSE = [
   "part": "basic",
   "num": 2,
   "title": "从对话到 Agent",
-  "sub": "和 chatbot、固定流程的区别，什么时候不该用 Agent",
-  "wip": true
+  "sub": "工作流和 Agent 的界线，什么时候不该用 Agent",
+  "sections": [
+   {
+    "id": "s21",
+    "heading": "2.1 工作流和 Agent：一条清楚的界线",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>上一课末尾说过 Agent 是一个循环。这一课把边界画清楚。Anthropic 把这类系统统称 agentic systems，但在里面划了一条架构界线。<strong>工作流</strong>（workflow）：LLM 和工具按预先写好的代码路径被编排起来，步骤是死的。<strong>Agent</strong>：LLM 自己动态地决定流程和工具的使用，掌管任务怎么完成，步骤是活的。</p><p>两条路各有适用场景。文章的原话：任务定义清楚、要的是可预测和一致，工作流更合适；需要灵活性、由模型驱动决策时，Agent 更合适。判断该用哪个，先看你能不能提前写出固定的步骤。</p>",
+      "src": [
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Workflows are systems where LLMs and tools are orchestrated through predefined code paths."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Agents, on the other hand, are systems where LLMs dynamically direct their own processes and tool usage, maintaining control over how they accomplish tasks."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "When more complexity is warranted, workflows offer predictability and consistency for well-defined tasks, whereas agents are the better option when flexibility and model-driven decision-making are needed at scale."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q211",
+      "kind": "choice",
+      "ref": "s21",
+      "prompt": "任务定义得清清楚楚，要的是结果可预测、一致，更适合用哪类系统？",
+      "explain": "见 2.1：任务定义清楚要可预测一致时工作流更合适；要灵活、由模型驱动决策才是 Agent 的场景。",
+      "options": [
+       {
+        "t": "Agent",
+        "ok": false
+       },
+       {
+        "t": "工作流（workflow）",
+        "ok": true
+       },
+       {
+        "t": "两类没有差别，随便选",
+        "ok": false
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q212",
+      "kind": "blank",
+      "ref": "s21",
+      "prompt": "LLM 和工具按预先写好的代码路径被编排起来的系统，叫____。",
+      "explain": "见 2.1：这叫工作流；由 LLM 自己动态决定流程的才叫 Agent。",
+      "accept": [
+       "工作流",
+       "workflow"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q213",
+      "kind": "qa",
+      "ref": "s21",
+      "prompt": "用自己的话说清工作流和 Agent 的区别，再各举一个适合的场景。",
+      "explain": "见 2.1：两条定义加一条场景划分。",
+      "answer": "工作流是 LLM 和工具按预先写好的代码路径被编排，步骤固定，适合定义清楚、要可预测一致的任务；Agent 是 LLM 自己动态决定流程和工具用法，适合没法提前写死步骤、要灵活决策的任务。",
+      "points": [
+       "工作流：预先写好的代码路径，步骤固定",
+       "Agent：模型动态决定流程和工具使用",
+       "场景划分：可预测一致对灵活决策"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s22",
+    "heading": "2.2 先问一句：真的需要 Agent 吗",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>Anthropic 的第一条建议不是怎么把 Agent 做好，而是：找<strong>最简单</strong>的方案，只在必要时才增加复杂度——有时这意味着根本不用建 agentic 系统。要算的一笔账是：agentic 系统常用<strong>延迟和成本</strong>，换更好的任务表现，这个交换值不值要具体看。还有一条容易被跳过的事实：很多应用把<strong>单次 LLM 调用</strong>配合检索和上下文里的示例优化好，通常就已经足够了。</p><p>所以动手搭 Agent 之前先过三关：单次调用够不够？固定流程够不够？答案都是不够，再上 Agent。</p>",
+      "src": [
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "When building applications with LLMs, we recommend finding the simplest solution possible, and only increasing complexity when needed. This might mean not building agentic systems at all."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Agentic systems often trade latency and cost for better task performance, and you should consider when this tradeoff makes sense."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "For many applications, however, optimizing single LLM calls with retrieval and in-context examples is usually enough."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q221",
+      "kind": "blank",
+      "ref": "s22",
+      "prompt": "Anthropic 的建议：找____的方案，只在必要时才增加复杂度。",
+      "explain": "见 2.2：找最简单的方案；有时这意味着根本不建 agentic 系统。",
+      "accept": [
+       "最简单"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q222",
+      "kind": "choice",
+      "ref": "s22",
+      "prompt": "关于很多应用的实际情况，文章的说法是哪种？",
+      "explain": "见 2.2：很多应用把单次 LLM 调用配合检索和上下文示例优化好通常就足够了。",
+      "options": [
+       {
+        "t": "把单次 LLM 调用配合检索和示例优化好，通常就足够",
+        "ok": true
+       },
+       {
+        "t": "必须上多智能体才能解决问题",
+        "ok": false
+       },
+       {
+        "t": "必须用最复杂的框架才显得专业",
+        "ok": false
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q223",
+      "kind": "qa",
+      "ref": "s22",
+      "prompt": "上 Agent 之前要先算什么账？用自己的话说。",
+      "explain": "见 2.2：第二段的三关。",
+      "answer": "先确认单次 LLM 调用配检索和示例确实不够，再确认固定流程也覆盖不了，然后才值得用 Agent——因为 agentic 系统是用延迟和成本换任务表现，这个交换要值得才做。",
+      "points": [
+       "单次调用是否已经够用",
+       "固定流程（工作流）是否已经够用",
+       "Agent 用延迟和成本换表现，要判断值不值"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s23",
+    "heading": "2.3 固定流程也有用：五种常见工作流",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>不上 Agent 不等于只能单次调用。文章给了五种常见工作流。<strong>prompt chaining</strong>（链式）：把任务拆成步骤序列，每次调用的输出交给下一步。<strong>routing</strong>（路由）：先对输入分类，再转给专门的后续任务，比如把不同类型的客服问题分流到不同的下游流程。<strong>parallelization</strong>（并行）分两种：sectioning 把任务拆成独立子任务并行跑；voting（投票）是同一个任务跑多次、拿多个不同输出提高置信度。</p><p>后两种复杂一点。<strong>orchestrator-workers</strong>：中央 LLM 动态拆任务、派给 worker LLM、再汇总结果——和并行的区别是子任务不由人预先定义，由中央根据具体输入现拆。<strong>evaluator-optimizer</strong>：一个 LLM 生成，另一个评估并给反馈，循环改进。</p>",
+      "src": [
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Prompt chaining decomposes a task into a sequence of steps, where each LLM call processes the output of the previous one."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Routing classifies an input and directs it to a specialized followup task."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Directing different types of customer service queries (general questions, refund requests, technical support) into different downstream processes, prompts, and tools."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Sectioning: Breaking a task into independent subtasks run in parallel. Voting: Running the same task multiple times to get diverse outputs."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "In the orchestrator-workers workflow, a central LLM dynamically breaks down tasks, delegates them to worker LLMs, and synthesizes their results."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "In the evaluator-optimizer workflow, one LLM call generates a response while another provides evaluation and feedback in a loop."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q231",
+      "kind": "blank",
+      "ref": "s23",
+      "prompt": "并行工作流里，同一个任务跑多次、拿多个不同输出提高置信度的那种，叫____。",
+      "explain": "见 2.3：这叫 voting（投票）；拆独立子任务并行跑的是 sectioning。",
+      "accept": [
+       "投票",
+       "voting"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q232",
+      "kind": "choice",
+      "ref": "s23",
+      "prompt": "由中央 LLM 动态拆任务、派给 worker、再汇总结果的工作流是哪种？",
+      "explain": "见 2.3：这是 orchestrator-workers；它的特点是子任务由中央根据输入现拆，不是预先定义。",
+      "options": [
+       {
+        "t": "prompt chaining",
+        "ok": false
+       },
+       {
+        "t": "routing",
+        "ok": false
+       },
+       {
+        "t": "orchestrator-workers",
+        "ok": true
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q233",
+      "kind": "blank",
+      "ref": "s23",
+      "prompt": "先对输入分类、再转给专门的后续任务的工作流叫____。",
+      "explain": "见 2.3：这叫 routing（路由），比如客服问题分流。",
+      "accept": [
+       "路由",
+       "routing"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s24",
+    "heading": "2.4 用框架之前",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>市面上有很多 Agent 框架。文章承认它们的好处：把调用 LLM、定义和解析工具、串联调用这类底层事务包好，容易上手。但代价紧跟着：它们往往多加一层<strong>抽象</strong>，会遮住底层的<strong>提示词</strong>（prompt）和响应，出了问题更难调试。</p><p>给出的建议是两条：直接用 LLM API 起步，很多模式几行代码就能实现；真要用框架，必须理解框架底下的代码——对底层实现的错误假设是客户出错的常见原因。整篇文章反复重复的仍是那句话：只在复杂度被证明能改善结果时才加复杂度。</p>",
+      "src": [
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "These frameworks make it easy to get started by simplifying standard low-level tasks like calling LLMs, defining and parsing tools, and chaining calls together."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "We suggest that developers start by using LLM APIs directly: many patterns can be implemented in a few lines of code. If you do use a framework, ensure you understand the underlying code. Incorrect assumptions about what's under the hood are a common source of customer error."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "To repeat: you should consider adding complexity only when it demonstrably improves outcomes."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q241",
+      "kind": "blank",
+      "ref": "s24",
+      "prompt": "框架往往多加一层抽象，会遮住底层的提示词（prompt）和____，让调试变难。",
+      "explain": "见 2.4：遮住的是底层的提示词和响应。",
+      "accept": [
+       "响应"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q242",
+      "kind": "qa",
+      "ref": "s24",
+      "prompt": "关于用不用框架，文章给了哪些建议？",
+      "explain": "见 2.4：第二段的两条加一句反复重复的话。",
+      "answer": "先用最简单方案起步，很多模式直接用 LLM API 几行代码就能实现；真要用框架，必须理解框架底下的代码，对底层实现的错误假设是常见错误来源；只在复杂度被证明能改善结果时才加复杂度。",
+      "points": [
+       "直接用 LLM API 起步，很多模式几行代码就够",
+       "用框架就要懂底层代码，错误假设是常见错误来源",
+       "只在被证明能改善结果时才加复杂度"
+      ]
+     },
+     {
+      "type": "text",
+      "html": "<p class=\"jargon\"><span>对照你的项目</span>：这一课对应项目的两种运行方式。</p><p><strong>Agent</strong>：<code>run_agent</code>（agent_engine/graph/react.py）是标准 Agent——模型在循环里自己决定调哪个工具、调几次。</p><p><strong>工作流</strong>：<code>run_planned</code>（agent_engine/graph/planner.py）是规划模式——先把目标拆成步骤清单，确认后并行执行，走不通会重新规划。对照 2.3，思路接近 orchestrator-workers：中央拆任务、多个执行器跑步骤，只是多了一层“拆完要先经你确认”，这是文章没写的。</p><p>整理者提示：项目里没有 routing 和 evaluator-optimizer 这两种模式；以上对照基于本仓库代码，2026-12-21 核对。</p>"
+     }
+    ]
+   }
+  ]
  },
  {
   "id": "l3",
