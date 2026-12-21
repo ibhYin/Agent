@@ -11,9 +11,9 @@
 
 ## 进度
 
-- [x] 第 1 课：LLM 基础（token、上下文窗口、没有记忆）——5 小节 15 题，18 句出处
-- [x] 第 2 课：从对话到 Agent（工作流与 Agent 的界线、五种工作流、框架忠告）——4 小节 11 题，15 句出处
-- [ ] 第 3～20 课：建设中
+- [x] 第 1～20 课全部完成（2026-12-21）：合计 194 题（单选 55 / 填空 86 / 问答 53）、184 条逐字出处
+
+各课出处来源：ReAct（arXiv:2210.03629）、Reflexion（arXiv:2303.11366）、OpenAI function calling / structured outputs / conversation state / compaction、Claude tool use / context windows / streaming / errors / rate limits / prompt caching / 词汇表、Anthropic《Building effective agents》《Built a multi-agent research system》、MCP 规范（modelcontextprotocol.io）、A2A 协议（a2a-protocol.org）、OWASP Top 10 for LLM Apps、Simon Willison（prompt injection）、MDN（SSE）、LangGraph 文档。
 
 ## 改课程内容
 
