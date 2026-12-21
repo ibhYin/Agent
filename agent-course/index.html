@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent 从入门到精通</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2328; margin: 0; background: #fff; }
+    #root { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; font-size: 16px; line-height: 1.7; }
+    h1 { font-size: 24px; }
+    h2 { font-size: 18px; color: #0969da; margin: 28px 0 8px; }
+    .subtitle { color: #57606a; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .page-head h1 { margin-bottom: 4px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .btn-danger-ghost { border: 1px solid #d0d7de; background: #fff; color: #cf222e; border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+    .btn-danger-ghost:hover { background: #ffebe9; border-color: #cf222e; }
+
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { display: block; border: 1px solid #d0d7de; border-radius: 10px; padding: 14px 16px; text-decoration: none; color: inherit; background: #fff; }
+    .card.wip { opacity: .55; cursor: default; }
+    .card-num { font-size: 12px; color: #57606a; }
+    .card-title { font-weight: 600; margin: 2px 0 8px; }
+    .badge { display: inline-block; font-size: 12px; border-radius: 10px; padding: 1px 10px; }
+    .badge.todo { background: #eaeef2; color: #57606a; }
+    .badge.doing { background: #ddf4ff; color: #0969da; }
+    .badge.done { background: #dafbe1; color: #1a7f37; }
+    .wip-badge { background: #eaeef2; color: #8b949e; }
+    .page-foot { margin-top: 28px; text-align: center; }
+    .btn-ghost { border: 1px solid #d0d7de; background: none; border-radius: 6px; padding: 6px 14px; color: #57606a; cursor: pointer; }
+
+    .crumb { margin-bottom: 8px; }
+    .crumb a { color: #0969da; text-decoration: none; }
+    .lesson-head { display: flex; align-items: center; gap: 12px; }
+    .lesson-sec h2 { border-bottom: 1px solid #eaeef2; padding-bottom: 4px; }
+
+    .text-block p { margin: 8px 0; }
+    .text-block pre { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 10px 12px; overflow-x: auto; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; }
+    th, td { border: 1px solid #d0d7de; padding: 6px 10px; text-align: left; }
+    th { background: #f6f8fa; }
+
+    .quiz-card { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+    .quiz-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .qnum { font-weight: 600; }
+    .kind-badge { background: #eaeef2; border-radius: 10px; padding: 0 8px; color: #57606a; font-size: 12px; }
+    .prompt { margin: 6px 0; }
+    .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .pill { text-align: left; border: 1px solid #d0d7de; border-radius: 8px; background: #fff; padding: 6px 10px; cursor: pointer; font-size: 14px; line-height: 1.5; }
+    .pill.correct { background: #dafbe1; border-color: #1a7f37; }
+    .pill.incorrect { background: #ffebe9; border-color: #cf222e; }
+    .blank-row { display: flex; gap: 8px; margin-top: 8px; }
+    .blank-input { flex: 1; border: 1px solid #d0d7de; border-radius: 6px; padding: 6px 10px; font-size: 14px; }
+    .blank-input.correct { border-color: #1a7f37; background: #dafbe1; }
+    .blank-input.revealed { border-color: #9a6700; background: #fff8c5; }
+    .blank-input.incorrect { border-color: #cf222e; background: #ffebe9; }
+    .btn { border: 1px solid #0969da; background: #0969da; color: #fff; border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .qa-input { width: 100%; min-height: 64px; border: 1px solid #d0d7de; border-radius: 6px; padding: 6px 10px; font-size: 14px; font-family: inherit; line-height: 1.6; }
+    .qa-actions { margin-top: 8px; }
+    .qa-points { margin-top: 8px; font-size: 14px; background: #fff; border-radius: 4px; padding: 6px 10px; }
+    .qa-points label { display: block; margin: 4px 0; }
+    .pt-label { font-size: 13px; color: #57606a; margin-bottom: 4px; }
+    .qa-btns { display: flex; gap: 8px; margin-top: 8px; }
+    .lesson-foot { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: center; margin-top: 24px; }
+    a.btn-ghost { text-decoration: none; display: inline-block; }
+    .explain { margin-top: 8px; font-size: 14px; }
+    .explain.ok { color: #1a7f37; }
+    .explain.wrong { color: #cf222e; }
+    .qa-answer { margin-top: 8px; border-left: 3px solid #0969da; background: #fff; border-radius: 4px; padding: 6px 10px; font-size: 14px; }
+
+    .review-sec h2 { color: #57606a; }
+    .review-clear { color: #1a7f37; font-weight: 600; }
+    .btn.master { background: #1a7f37; border-color: #1a7f37; }
+    .btn-ghost.again { color: #57606a; }
+    .muted { color: #8b949e; font-size: 14px; }
+    .storage-note { color: #8b949e; font-size: 13px; text-align: center; margin-top: 20px; }
+    .card-sub { font-size: 13px; color: #57606a; margin-bottom: 8px; }
+    .jargon { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 14px; }
+    .jargon span { color: #57606a; font-weight: 600; }
+    .src { margin: 6px 0 16px; font-size: 13px; color: #8b949e; }
+    .src summary { cursor: pointer; }
+    .src ul { margin: 6px 0 0; padding-left: 18px; }
+    .src li { margin: 4px 0; line-height: 1.6; }
+    .src a { color: #0969da; }
+
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <!-- 纯逻辑层：不碰 DOM，可被 agent-course/test-logic.mjs 提取测试 -->
+  <script id="logic">
+    const CourseLogic = (() => {
+      const PREFIX = 'agent-course-v1';
+
+      // 填空判分的归一：全角转半角（中文输入法常打出全角）、去掉空白和一切标点符号（空格、连字符、句号都不算）、转小写
+      const normalizeBlank = (s) => String(s).normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+      // 填空里按回车才算提交；输入法正在组字时按的回车是在选字，不能算
+      const isSubmitKey = (e) => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;
+      // 渲染出处和标签之前先转义，原话里常有引号和尖括号
+      const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      // 出处行的小字：同一个网址只列一次，用第一条的标签；点开以后每一句都列
+      const srcLabels = (src) => {
+        const seen = new Set(); const out = [];
+        for (const s of src || []) {
+          if (seen.has(s.u)) continue;
+          seen.add(s.u); out.push(s.t);
+        }
+        return out.join(' · ');
+      };
+
+      // 填空连错两次就把答案给出来，不再让人干想
+      const shouldReveal = (wrongCount) => wrongCount >= 2;
+      // 给答案时用的解析：去掉开头的"见 1.2："，那一截是给答对的人回看用的
+      const plainExplain = (explain) => String(explain).replace(/^见 [\d.]+：/, '');
+      const judgeBlank = (q, input) =>
+        String(input).trim() !== '' && q.accept.some((a) => normalizeBlank(a) === normalizeBlank(input));
+
+      const stateKey = (lessonId, qId) => `${PREFIX}:${lessonId}:${qId}`;
+
+      // 状态转换表：ok=首次就对；fixed=错过已改对；wrong=当前答错；again=问答"再看看"
+      const nextStatus = (cur, ev) => {
+        if (ev === 'wrong') {
+          return cur === 'ok' || cur === 'fixed' ? cur : 'wrong';
+        }
+        if (ev === 'correct-first') return cur === null ? 'ok' : cur;
+        if (ev === 'correct-retry') return cur === 'wrong' ? 'fixed' : cur;
+        if (ev === 'again') return cur === 'ok' || cur === 'fixed' ? cur : 'again';
+        if (ev === 'mastered') return cur === 'again' ? 'fixed' : cur;
+        return cur;
+      };
+
+      const loadState = (store, lessonId, qIds) => {
+        const out = {};
+        try {
+          for (const qId of qIds) {
+            const raw = store.getItem(stateKey(lessonId, qId));
+            if (raw === null || raw === undefined) continue;
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed.status === 'string') out[qId] = parsed.status;
+            } catch (e) { /* 坏 JSON 忽略 */ }
+          }
+        } catch (e) { /* 存储不可用：进度当空，页面照常能学 */ }
+        return out;
+      };
+
+      const saveState = (store, lessonId, qId, status) => {
+        try {
+          store.setItem(stateKey(lessonId, qId), JSON.stringify({status}));
+        } catch (e) { /* 存储不可用：放弃保存，不崩溃 */ }
+      };
+
+      const lessonStatus = (states, quizIds) => {
+        const recorded = quizIds.filter((id) => states[id]);
+        if (recorded.length === 0) return 'todo';
+        const done = quizIds.every((id) => states[id] === 'ok' || states[id] === 'fixed');
+        return done ? 'done' : 'in-progress';
+      };
+
+      const reviewList = (states) =>
+        Object.keys(states).filter((id) => states[id] === 'wrong' || states[id] === 'again');
+
+      // 浏览器禁用存储时，访问 window.localStorage 属性本身就可能抛异常——
+      // 这里统一兜底：拿不到可用存储就返回 null，页面照常能学，只是不保存进度
+      const safeStorage = () => {
+        try {
+          const s = window.localStorage;
+          const probe = '__agent_course_probe__';
+          s.setItem(probe, '1');
+          s.removeItem(probe);
+          return s;
+        } catch (e) {
+          return null;
+        }
+      };
+
+      return {PREFIX, normalizeBlank, shouldReveal, plainExplain, judgeBlank, escHtml, srcLabels, isSubmitKey, stateKey, nextStatus, loadState, saveState, lessonStatus, reviewList, safeStorage};
+    })();
+  </script>
+
+  <!-- 课程数据：lessons[] → sections[] → blocks[]；block 分 text / quiz(choice|blank|qa) -->
+  <script id="course-data">
+const COURSE = [
+ {
+  "id": "l1",
+  "num": 1,
+  "title": "LLM 基础：token、上下文窗口、没有记忆",
+  "sub": "模型一次请求里能看到什么、记不住什么，这决定了 Agent 为什么长成一个循环",
+  "part": "basic",
+  "sections": [
+   {
+    "id": "s11",
+    "heading": "1.1 一次请求是怎么回事",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>通过 API 使用大语言模型（LLM），你做的事只有一件：把一段文本发给它，它回一段文本。发过去的那段文本叫<strong>提示词</strong>（prompt），回来的叫<strong>输出</strong>。OpenAI 的文档就是这样描述的：你可以用大语言模型从一个提示词生成文本，模型能生成代码、数学式、结构化的 JSON 数据，也能生成像人写的文章。</p><p>模型在生成回答时，能参考到的全部文本，有一个专门的名称，叫<strong>上下文窗口</strong>（context window）。Claude 的文档把它和模型训练时用的语料区分得很清楚：上下文窗口指的是模型在生成新文本时，能够回看和引用的那部分文本；它和训练用的庞大语料不是一回事，它是模型的<strong>工作记忆</strong>。训练语料决定模型会什么，上下文窗口决定它这一次能看到什么。这门课后面所有的内容，都建立在这个区分之上。</p>",
+      "src": [
+       {
+        "t": "OpenAI：文本生成",
+        "u": "https://developers.openai.com/api/docs/guides/text",
+        "q": "With the OpenAI API, you can use a large language model to generate text from a prompt, as you might using ChatGPT. Models can generate almost any kind of text response—like code, mathematical equations, structured JSON data, or human-like prose."
+       },
+       {
+        "t": "Claude 文档：词汇表 · Context window",
+        "u": "https://platform.claude.com/docs/en/about-claude/glossary",
+        "q": "The “context window” refers to the amount of text a language model can look back on and reference when generating new text. This is different from the large corpus of data the language model was trained on, and instead represents a “working memory” for the model."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q111",
+      "kind": "choice",
+      "ref": "s11",
+      "prompt": "模型在生成回答时，能够回看和引用的那部分文本，专门的名称叫什么？",
+      "explain": "见 1.1：上下文窗口是模型生成新文本时能回看和引用的文本，是模型的工作记忆。",
+      "options": [
+       {
+        "t": "训练语料",
+        "ok": false
+       },
+       {
+        "t": "输出上限",
+        "ok": false
+       },
+       {
+        "t": "上下文窗口",
+        "ok": true
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q112",
+      "kind": "blank",
+      "ref": "s11",
+      "prompt": "上下文窗口和模型训练时用的语料不是一回事，它代表的是模型的____。",
+      "explain": "见 1.1：Claude 文档说上下文窗口代表模型的工作记忆。",
+      "accept": [
+       "工作记忆"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q113",
+      "kind": "qa",
+      "ref": "s11",
+      "prompt": "用一句话说清：通过 API 调一次大语言模型，做了什么？",
+      "explain": "见 1.1：第一段。",
+      "answer": "把一段文本（提示词）发给模型，模型生成一段文本返回。能生成的东西包括代码、数学式、结构化的 JSON 数据和像人写的文章。",
+      "points": [
+       "输入是一段文本，叫提示词",
+       "输出是模型生成的文本",
+       "举出至少一种输出类型（代码、数学式、JSON、文章）"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s12",
+    "heading": "1.2 token：模型读写的最小单位",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>模型不直接读字符。你发去的文本会先被切成一个个 <strong>token</strong>，模型处理的是这些 token，生成的也是 token。Claude 的词汇表说，token 是语言模型最小的独立单位，可以对应一个词、词的一部分（subword）、一个字符，甚至是字节。OpenAI 的说法一致：一个 token 可以代表一个字符、一个词的一部分、一个完整的词，或者一个标点。</p><p>所以<strong>token 数不等于词数</strong>，也不等于字符数。OpenAI 给过一组英文的粗略估算：1 个 token 大约是 4 个字符，大约是四分之三个词。但它同时提醒，这只是估计，其他语言里字符、词和 token 的比例可能不同。</p><p>这件事值得单独讲一节，因为计费和窗口上限都按 token 算。OpenAI 的说明是：按 token 计费时，费率取决于模型和 token 类别，输入、缓存输入、输出三类 token 的价格可以不一样。想知道准确数字，不能靠字数换算，要用官方的计数工具：OpenAI 提供 tokenizer，Claude 提供 token counting。</p>",
+      "src": [
+       {
+        "t": "Claude 文档：词汇表 · Tokens",
+        "u": "https://platform.claude.com/docs/en/about-claude/glossary",
+        "q": "Tokens are the smallest individual units of a language model, and can correspond to words, subwords, characters, or even bytes (in the case of Unicode)."
+       },
+       {
+        "t": "OpenAI：Understanding and counting tokens",
+        "u": "https://help.openai.com/en/articles/4936856-what-are-tokens-and-how-to-count-them",
+        "q": "A token can represent a character, part of a word, a whole word, or punctuation."
+       },
+       {
+        "t": "OpenAI：Understanding and counting tokens",
+        "u": "https://help.openai.com/en/articles/4936856-what-are-tokens-and-how-to-count-them",
+        "q": "These are estimates, not exact counts. Sentence and paragraph lengths vary, and other languages can have different relationships between characters, words, and tokens."
+       },
+       {
+        "t": "OpenAI：Understanding and counting tokens",
+        "u": "https://help.openai.com/en/articles/4936856-what-are-tokens-and-how-to-count-them",
+        "q": "Input, cached input, and output tokens can have different prices."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q121",
+      "kind": "blank",
+      "ref": "s12",
+      "prompt": "语言模型最小的独立单位，文本发去之后被切成的那些小块，叫____。",
+      "explain": "见 1.2：token 是语言模型最小的独立单位。",
+      "accept": [
+       "token"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q122",
+      "kind": "choice",
+      "ref": "s12",
+      "prompt": "关于 token 和词的关系，哪个说法是对的？",
+      "explain": "见 1.2：一个 token 可以是字符、词的一部分、整词或标点，所以 token 数不等于词数。",
+      "options": [
+       {
+        "t": "一个 token 就是一个英文单词",
+        "ok": false
+       },
+       {
+        "t": "一个 token 可能是字符、词的一部分、整词或标点，token 数不等于词数",
+        "ok": true
+       },
+       {
+        "t": "token 数恒等于字符数除以 2",
+        "ok": false
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q123",
+      "kind": "qa",
+      "ref": "s12",
+      "prompt": "为什么不能拿字数当 token 数用？",
+      "explain": "见 1.2：第二、三段。",
+      "answer": "因为 token 数取决于模型和语言，同一段文本在不同情况下切出来的 token 数不同。官方给的“1 个 token 约 4 个字符”只是英文的粗略估计。要准确数字，得用官方的计数工具。",
+      "points": [
+       "token 数取决于模型和语言，不是固定比例",
+       "官方给的比例只是估计",
+       "要准确数字得用计数工具"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s13",
+    "heading": "1.3 上下文窗口：一次请求能装多少",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>上下文窗口有上限，而且按 token 计。OpenAI 的定义是：上下文窗口是一次请求中可用的最大 token 数，这个数包含输入、输出和推理 token。也就是说，模型这一轮生成的内容，也占这个窗口。</p><p>还有一点容易漏：请求里带的东西全都算。Claude 的文档列得很具体：系统提示、messages 里的每一条消息（包括工具结果、图片和文档），以及你的工具定义，每一项都占上下文窗口。后面讲到的 Agent 通常带不少工具定义，这些定义本身就在占窗口。</p><p>装不下会怎样：如果仅输入就已经超过模型的上下文窗口，接口在所有模型上都返回 400 错误，意思是提示词太长（prompt is too long）。</p><p>最后一个事实和直觉相反：<strong>窗口大不等于效果好</strong>。Claude 的文档说，随着 token 数增长，模型的准确率和召回率会下降，这个现象叫 <strong>context rot</strong>。所以该往上下文里放什么，和窗口有多大同样重要。</p>",
+      "src": [
+       {
+        "t": "OpenAI：Conversation state",
+        "u": "https://platform.openai.com/docs/guides/conversation-state",
+        "q": "The context window is the maximum number of tokens that can be used in a single request. This max tokens number includes input, output, and reasoning tokens."
+       },
+       {
+        "t": "Claude 文档：Context windows",
+        "u": "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "q": "Everything in the request counts toward the context window: the system prompt, every message in messages (including tool results, images, and documents), and your tool definitions. The output Claude generates for the turn, including its extended thinking, counts too."
+       },
+       {
+        "t": "Claude 文档：Context windows",
+        "u": "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "q": "If the input alone already exceeds the model’s context window, the API returns a 400 invalid_request_error (“prompt is too long”) on every model."
+       },
+       {
+        "t": "Claude 文档：Context windows",
+        "u": "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "q": "As token count grows, accuracy and recall degrade, a phenomenon known as context rot. This makes curating what’s in context just as important as how much space is available."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q131",
+      "kind": "blank",
+      "ref": "s13",
+      "prompt": "仅输入就已经超过模型的上下文窗口时，接口返回的错误码是____。",
+      "explain": "见 1.3：提示词太长时，接口在所有模型上都返回 400。",
+      "accept": [
+       "400"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q132",
+      "kind": "choice",
+      "ref": "s13",
+      "prompt": "关于哪些东西占上下文窗口，哪个说法是对的？",
+      "explain": "见 1.3：系统提示、每条消息（含工具结果）、工具定义和本轮输出，全都占窗口。",
+      "options": [
+       {
+        "t": "系统提示、每条消息（含工具结果）、工具定义和本轮输出，全都占",
+        "ok": true
+       },
+       {
+        "t": "工具定义只是说明书，不占窗口",
+        "ok": false
+       },
+       {
+        "t": "只有输入占窗口，本轮输出不占",
+        "ok": false
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q133",
+      "kind": "qa",
+      "ref": "s13",
+      "prompt": "上下文窗口越大越好吗？为什么？",
+      "explain": "见 1.3：最后一段。",
+      "answer": "不是。随着 token 数增长，模型的准确率和召回率会下降，这个现象叫 context rot。所以挑选放进上下文的内容，和窗口有多大同样重要。",
+      "points": [
+       "不是越大越好",
+       "说出 token 增长时准确率和召回率会下降",
+       "提到 context rot，或者提到挑选内容同样重要"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s14",
+    "heading": "1.4 模型没有记忆：状态由你的程序带着",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>这一节是整门课最重要的一条。<strong>每次请求都是独立的，模型没有记忆。</strong>OpenAI 的文档原话是：每次文本生成请求都是独立且无状态的（stateless），但你仍然可以实现多轮对话，办法是在请求里额外传入一些消息。</p><p>聊天界面里模型能接上前面的话，不是因为它记得，而是因为你的程序每次都把历史消息重新发了一遍。文档给的手动做法是：要把上下文带到后面的生成里，就把模型上一次的输出也作为输入放进来，追加到你的下一次请求上。</p><p>由此有两个直接后果。</p><p><strong>后果一：历史越长，每次请求越贵，也越占窗口。</strong>OpenAI 的文档专门提醒，即使用了 previous_response_id 这种由服务端保管历史的参数，这条链上之前所有的输入 token，仍然按输入 token 计费。服务端替你存历史，只是省了你自己去传，并没有让历史变便宜。</p><p><strong>后果二：想让模型长期记住一件事，必须由你的程序存到别处。</strong>用的时候再放回上下文。所谓给 Agent 加记忆，指的就是这件事，不是模型自己学会了记住。</p>",
+      "src": [
+       {
+        "t": "OpenAI：Conversation state",
+        "u": "https://platform.openai.com/docs/guides/conversation-state",
+        "q": "While each text generation request is independent and stateless, you can still implement multi-turn conversations by providing additional messages as parameters to your text generation request."
+       },
+       {
+        "t": "OpenAI：Conversation state",
+        "u": "https://platform.openai.com/docs/guides/conversation-state",
+        "q": "To manually share context across generated responses, include the model's previous response output as input, and append that input to your next request."
+       },
+       {
+        "t": "OpenAI：Conversation state",
+        "u": "https://platform.openai.com/docs/guides/conversation-state",
+        "q": "Even when using previous_response_id, all previous input tokens for responses in the chain are billed as input tokens in the API."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q141",
+      "kind": "blank",
+      "ref": "s14",
+      "prompt": "每次文本生成请求都是独立的，模型自己不留状态，这个性质英文叫____。",
+      "explain": "见 1.4：每次请求都是独立且无状态的，stateless。",
+      "accept": [
+       "stateless"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q142",
+      "kind": "choice",
+      "ref": "s14",
+      "prompt": "聊天界面里模型能接上前面的话，是因为什么？",
+      "explain": "见 1.4：是程序每次请求都把历史消息重新发了一遍，不是模型记得。",
+      "options": [
+       {
+        "t": "模型自己记住了之前的对话",
+        "ok": false
+       },
+       {
+        "t": "模型在两次请求之间保留了内部状态",
+        "ok": false
+       },
+       {
+        "t": "程序每次请求都把历史消息一并重新发送",
+        "ok": true
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q143",
+      "kind": "qa",
+      "ref": "s14",
+      "prompt": "用了由服务端保管历史的参数（previous_response_id），历史 token 就不用再付输入费了吗？",
+      "explain": "见 1.4：后果一。",
+      "answer": "不是。OpenAI 文档写明，这条链上之前所有的输入 token，仍然按输入 token 计费。服务端保管只是替你存和传历史，没有改变每次都要把历史重新算一遍这件事。",
+      "points": [
+       "不是",
+       "之前的输入 token 仍然按输入计费",
+       "服务端只是代存代传，历史没有变便宜"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s15",
+    "heading": "1.5 为什么 Agent 是一个循环",
+    "blocks": [
+     {
+      "type": "text",
+      "html": "<p>把前面四节合起来，就能看清 Agent 的形态。Anthropic 的工程文章 Building effective agents 把两类系统分开：<strong>工作流</strong>（workflow）是 LLM 和工具按预先写好的代码路径被编排起来的系统；<strong>Agent</strong> 则相反，由 LLM 自己动态地决定流程和工具的使用，掌管任务怎么完成。</p><p>那 Agent 的实现有多复杂？同一篇文章的概括是：Agent 通常就是 LLM 在一个循环里，根据环境反馈使用工具。</p><p>把这句话和 1.4 连起来读。模型没有记忆，一次请求只会输出内容：它打算调用某个工具时，是在响应里带上一段“要调用工具”的请求。真正去执行的是你的程序。程序把工具结果作为新的一条消息<strong>追加进历史</strong>，再带着完整历史请求一次模型。如此反复，直到模型不再要求调用工具。Agent 看起来在连续地思考，其实是一串彼此独立的请求，靠你的程序每次把上下文重新递过去。</p><p>这个代价要提前知道：Agentic 系统常常是用延迟和成本，换取更好的任务表现。</p>",
+      "src": [
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Workflows are systems where LLMs and tools are orchestrated through predefined code paths."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Agents, on the other hand, are systems where LLMs dynamically direct their own processes and tool usage, maintaining control over how they accomplish tasks."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "They are typically just LLMs using tools based on environmental feedback in a loop."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "When Claude responds, it will include a tool use block in the API response if it plans to invoke a tool."
+       },
+       {
+        "t": "Anthropic：Building effective agents",
+        "u": "https://www.anthropic.com/engineering/building-effective-agents",
+        "q": "Agentic systems often trade latency and cost for better task performance, and you should consider when this tradeoff makes sense."
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q151",
+      "kind": "choice",
+      "ref": "s15",
+      "prompt": "LLM 和工具按预先写好的代码路径被编排起来，这类系统叫什么？",
+      "explain": "见 1.5：这叫工作流（workflow）；由 LLM 自己决定流程的才叫 Agent。",
+      "options": [
+       {
+        "t": "Agent",
+        "ok": false
+       },
+       {
+        "t": "工作流（workflow）",
+        "ok": true
+       },
+       {
+        "t": "多智能体",
+        "ok": false
+       }
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q152",
+      "kind": "qa",
+      "ref": "s15",
+      "prompt": "用自己的话说：为什么 Agent 必须是一个循环，而不能是一次请求？",
+      "explain": "见 1.5：第三段。",
+      "answer": "因为模型每次请求都是独立、无状态的，而且它自己不执行工具，只是在响应里提出调用请求。所以要由程序执行工具，把结果追加进消息历史，再带着完整历史请求一次模型；如此反复，直到模型不再要求调用工具。",
+      "points": [
+       "模型无状态，不记得上一次请求",
+       "工具是程序执行的，模型只提出调用请求",
+       "结果追加进历史后重新请求，反复直到结束"
+      ]
+     },
+     {
+      "type": "quiz",
+      "id": "q153",
+      "kind": "blank",
+      "ref": "s15",
+      "prompt": "Anthropic 对 Agent 实现的概括是：LLM 根据环境反馈使用工具，而且是在一个____里。",
+      "explain": "见 1.5：Agent 通常就是 LLM 在一个循环里，根据环境反馈使用工具。",
+      "accept": [
+       "循环"
+      ]
+     },
+     {
+      "type": "text",
+      "html": "<p class=\"jargon\"><span>对照你的项目</span>：这一课在三处代码里有直接对应。</p><p><strong>每次请求都重发历史。</strong><code>run_agent</code>（agent_engine/graph/react.py）的入参就是一个消息列表，循环里每一轮都把这份历史连同工具定义发给模型。</p><p><strong>窗口有上限。</strong>agent_engine/memory/context.py 里，<code>prune_tool_bodies</code> 把老的工具返回换成“头 + 省略标记 + 尾”，<code>keep_recent</code> 在仍然超预算时从最老的一端丢掉整轮。预算按字符数计（上限 20000 字符），没有换算成 token。</p><p><strong>长期记忆。</strong>agent_engine/memory/compaction.py 里，<code>build_summary</code> 让模型把最老的一段历史写成一条摘要，模型写不出来时退回按规则生成的摘要。</p><p>整理者提示：这个项目只用了“裁剪”和“摘要”两种办法，而且预算按字符而不是按 token 估。第 7 课讲更完整的做法。</p>"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "l2",
+  "part": "basic",
+  "num": 2,
+  "title": "从对话到 Agent",
+  "sub": "和 chatbot、固定流程的区别，什么时候不该用 Agent",
+  "wip": true
+ },
+ {
+  "id": "l3",
+  "part": "basic",
+  "num": 3,
+  "title": "Agent 循环",
+  "sub": "模型决策、程序执行、结果回传，一轮一轮是怎么转的",
+  "wip": true
+ },
+ {
+  "id": "l4",
+  "part": "basic",
+  "num": 4,
+  "title": "Tool Calling",
+  "sub": "工具 schema 怎么写，模型其实只是说出要调用什么",
+  "wip": true
+ },
+ {
+  "id": "l5",
+  "part": "basic",
+  "num": 5,
+  "title": "ReAct",
+  "sub": "思考、行动、观察交替，原始论文讲了什么",
+  "wip": true
+ },
+ {
+  "id": "l6",
+  "part": "basic",
+  "num": 6,
+  "title": "不用框架手写最小 Agent",
+  "sub": "不依赖任何框架，把循环亲手写出来",
+  "wip": true
+ },
+ {
+  "id": "l7",
+  "part": "adv",
+  "num": 7,
+  "title": "上下文工程",
+  "sub": "system prompt、历史裁剪、压缩、记忆",
+  "wip": true
+ },
+ {
+  "id": "l8",
+  "part": "adv",
+  "num": 8,
+  "title": "结构化输出",
+  "sub": "让模型稳定输出 JSON，校验失败怎么重试",
+  "wip": true
+ },
+ {
+  "id": "l9",
+  "part": "adv",
+  "num": 9,
+  "title": "规划与反思",
+  "sub": "任务分解、plan-and-execute、Reflexion",
+  "wip": true
+ },
+ {
+  "id": "l10",
+  "part": "adv",
+  "num": 10,
+  "title": "RAG 与 Agent",
+  "sub": "检索作为一种工具，检索结果怎么进上下文",
+  "wip": true
+ },
+ {
+  "id": "l11",
+  "part": "adv",
+  "num": 11,
+  "title": "MCP",
+  "sub": "协议、传输、工具暴露、握手与权限",
+  "wip": true
+ },
+ {
+  "id": "l12",
+  "part": "adv",
+  "num": 12,
+  "title": "多智能体",
+  "sub": "协作模式、智能体之间怎么通信",
+  "wip": true
+ },
+ {
+  "id": "l13",
+  "part": "sec",
+  "num": 13,
+  "title": "Prompt 注入与工具滥用防护",
+  "sub": "数据被当成指令时会发生什么，怎么挡",
+  "wip": true
+ },
+ {
+  "id": "l14",
+  "part": "sec",
+  "num": 14,
+  "title": "人在环",
+  "sub": "高风险操作的确认，权限边界画在哪",
+  "wip": true
+ },
+ {
+  "id": "l15",
+  "part": "sec",
+  "num": 15,
+  "title": "沙箱与工具安全",
+  "sub": "让模型碰不到不该碰的东西",
+  "wip": true
+ },
+ {
+  "id": "l16",
+  "part": "eng",
+  "num": 16,
+  "title": "流式输出与前后端交互",
+  "sub": "SSE 是什么，循环的每一步怎么推到页面上",
+  "wip": true
+ },
+ {
+  "id": "l17",
+  "part": "eng",
+  "num": 17,
+  "title": "可观测性与评测",
+  "sub": "trace 看什么，评测集怎么建",
+  "wip": true
+ },
+ {
+  "id": "l18",
+  "part": "eng",
+  "num": 18,
+  "title": "可靠性",
+  "sub": "超时、重试、幂等，循环失控怎么收场",
+  "wip": true
+ },
+ {
+  "id": "l19",
+  "part": "eng",
+  "num": 19,
+  "title": "成本与延迟",
+  "sub": "模型选型、缓存，钱和时间花在哪",
+  "wip": true
+ },
+ {
+  "id": "l20",
+  "part": "eng",
+  "num": 20,
+  "title": "框架地图",
+  "sub": "主流框架各自抽象了什么，和手写循环怎么对应",
+  "wip": true
+ }
+];
+  </script>
+
+  <!-- 渲染与交互 -->
+  <script id="app">
+    (function () {
+      const store = CourseLogic.safeStorage();
+      const root = document.getElementById('root');
+      if (typeof COURSE === 'undefined' || !Array.isArray(COURSE)) {
+        root.innerHTML = '<header class="page-head"><h1>课程数据没有加载成功</h1><p class="subtitle">请重新打开页面。还是不行，说明 index.html 里的课程数据写坏了。</p></header>';
+        return;
+      }
+
+      const storageNote = store ? '' :
+        '<p class="storage-note">当前浏览器不允许保存进度（可能是隐私模式），学习不受影响，只是刷新后进度不会保留。</p>';
+      const KIND_LABEL = {choice: '单选', blank: '填空', qa: '问答'};
+      const byId = {};
+      COURSE.forEach((l) => { byId[l.id] = l; });
+
+      let lesson = null;  // 当前课
+      let states = {};    // 当前课 qId -> status
+      let wrongCount = {}; // 当前课填空题 qId -> 这次进课以后答错几次（不存盘）
+
+      const quizBlocks = (l) => {
+        const out = [];
+        (l.sections || []).forEach((s) => s.blocks.forEach((b) => { if (b.type === 'quiz') out.push(b); }));
+        return out;
+      };
+      const quizNums = (l) => {
+        const m = {};
+        quizBlocks(l).forEach((q, i) => { m[q.id] = i + 1; });
+        return m;
+      };
+      const statesFor = (l) =>
+        CourseLogic.loadState(store, l.id, quizBlocks(l).map((q) => q.id));
+      const doneCount = (st) =>
+        Object.values(st).filter((s) => s === 'ok' || s === 'fixed').length;
+      const qById = (qid) => quizBlocks(lesson).find((q) => q.id === qid);
+
+      function statusBadge(l) {
+        const qs = quizBlocks(l);
+        const st = CourseLogic.lessonStatus(statesFor(l), qs.map((q) => q.id));
+        if (st === 'done') return '<span class="badge done">已完成</span>';
+        if (st === 'in-progress') {
+          const n = doneCount(statesFor(l));
+          return `<span class="badge doing">进行中 ${n}/${qs.length}</span>`;
+        }
+        return '<span class="badge todo">未开始</span>';
+      }
+
+      function clearAllProgress() {
+        const keys = [];
+        try {
+          for (let i = 0; i < store.length; i++) {
+            const k = store.key(i);
+            if (k && k.indexOf(CourseLogic.PREFIX + ':') === 0) keys.push(k);
+          }
+        } catch (e) { return; }
+        keys.forEach((k) => { try { store.removeItem(k); } catch (e) {} });
+      }
+
+      function onClearProgress() {
+        if (!window.confirm('确定清除全部答题记录吗？此操作不可恢复。')) return;
+        clearAllProgress();
+        route();  // 在地图页就重画地图，在课页就重画当前课（route 是本块底部的路由函数）
+      }
+
+      // 课程地图按"篇"分组：每一篇一个小节，篇名下面是这一篇的课
+      const PART_NAMES = {basic: '基础篇 · Agent 是什么', adv: '进阶篇 · 做得深', sec: '攻防篇 · 做得稳', eng: '工程篇 · 做得久'};
+      function renderMap() {
+        const card = (l) => l.wip
+          ? `<div class="card wip"><div class="card-num">第 ${l.num} 课</div><div class="card-title">${CourseLogic.escHtml(l.title)}</div><div class="card-sub">${CourseLogic.escHtml(l.sub || '')}</div><span class="wip-badge badge">建设中</span></div>`
+          : `<a class="card" href="#/lesson/${l.id}"><div class="card-num">第 ${l.num} 课</div><div class="card-title">${CourseLogic.escHtml(l.title)}</div><div class="card-sub">${CourseLogic.escHtml(l.sub || '')}</div>${statusBadge(l)}</a>`;
+        const parts = [];
+        for (const l of COURSE) {
+          let p = parts[parts.length - 1];
+          if (!p || p.id !== l.part) { p = {id: l.part, cards: []}; parts.push(p); }
+          p.cards.push(card(l));
+        }
+        root.innerHTML = `
+          <header class="page-head"><div><h1>Agent 从入门到精通</h1><p class="subtitle">20 课：基础篇讲清 Agent 是什么，进阶篇讲怎么做深，攻防篇讲怎么做稳，工程篇讲怎么做久。每个事实都有出处，边读边做题，进度存在浏览器里。</p></div><button id="clear-progress" class="btn-danger-ghost" title="清除所有课的答题记录">清除答题记录</button></header>
+          ${parts.map((p) => `<section class="part"><h2 class="part-title">${PART_NAMES[p.id] || CourseLogic.escHtml(p.id)}</h2><div class="cards">${p.cards.join('')}</div></section>`).join('')}
+          ${storageNote}`;
+      }
+
+      // 正文下面的出处行：默认收起，点开是带链接的原话摘录
+      function srcHtml(b) {
+        if (!b.src || !b.src.length) return '';
+        const esc = CourseLogic.escHtml;
+        const items = b.src.map((s) =>
+          `<li><a href="${esc(s.u)}" target="_blank" rel="noopener">${esc(s.t)}</a>${s.q ? '：「' + esc(s.q) + '」' : ''}</li>`).join('');
+        return `<details class="src"><summary>出处：${CourseLogic.srcLabels(b.src.map((s) => ({t: esc(s.t), u: s.u})))}</summary><ul>${items}</ul></details>`;
+      }
+
+      function quizCard(q, num, state) {
+
+        let body = '';
+        if (q.kind === 'choice') {
+          body = `<div class="opts">${q.options.map((o, i) =>
+            `<button class="pill" data-qid="${q.id}" data-idx="${i}">${o.t}</button>`).join('')}</div>`;
+        } else if (q.kind === 'blank') {
+          body = `<div class="blank-row"><input class="blank-input" data-qid="${q.id}" placeholder="输入答案"><button class="btn check" data-qid="${q.id}">检查</button></div>`;
+        } else {
+          body = `<textarea class="qa-input" data-qid="${q.id}" placeholder="两三句话即可"></textarea><div class="qa-actions"><button class="btn reveal" data-qid="${q.id}" disabled>对照参考答案</button></div><div class="qa-answer" hidden></div>`;
+        }
+        return `<div class="quiz-card" data-qid="${q.id}" data-state="${state || ''}">
+          <div class="quiz-head"><span class="qnum">练习 ${num}</span><span class="kind-badge">${KIND_LABEL[q.kind]}</span></div>
+          <div class="prompt">${q.prompt}</div>
+          ${body}
+          <div class="explain" hidden></div>
+        </div>`;
+      }
+
+      // 把状态落到正文区的题卡上（错题回顾区的卡由 updateReview 重建）
+      function applyCardState(q, state, restoring) {
+        document.querySelectorAll(`.lesson-sec .quiz-card[data-qid="${q.id}"]`).forEach((card) => {
+          card.dataset.state = state;
+          const explain = card.querySelector('.explain');
+          const answer = card.querySelector('.qa-answer');
+          const locked = state === 'ok' || state === 'fixed';
+          if (q.kind === 'choice') {
+            const pills = card.querySelectorAll('.pill');
+            pills.forEach((p, i) => {
+              p.disabled = locked;
+              p.classList.remove('incorrect');
+              if (locked && q.options[i].ok) p.classList.add('correct');
+            });
+            if (locked) {
+              explain.hidden = false;
+              explain.className = 'explain ok';
+              explain.textContent = '✓ ' + q.explain;
+            } else if (state === 'wrong' && restoring) {
+              explain.hidden = false;
+              explain.className = 'explain wrong';
+              explain.textContent = '上次答错，再试一次。';
+            }
+          } else if (q.kind === 'blank') {
+            const input = card.querySelector('.blank-input');
+            const btn = card.querySelector('.btn.check');
+            input.classList.remove('incorrect');
+            if (locked) {
+              input.value = q.accept[0];
+              input.classList.add('correct');
+              input.disabled = true;
+              btn.disabled = true;
+              explain.hidden = false;
+              explain.className = 'explain ok';
+              explain.textContent = '✓ ' + q.explain;
+            } else if (state === 'wrong' && restoring) {
+              input.classList.add('incorrect');
+              explain.hidden = false;
+              explain.className = 'explain wrong';
+              explain.textContent = '上次答错，再想想。';
+            }
+          } else { // qa
+            const actions = card.querySelector('.qa-actions');
+            if (locked) {
+              answer.hidden = false;
+              answer.innerHTML = '<strong>参考答案：</strong>' + q.answer;
+              actions.hidden = true;
+              explain.hidden = false;
+              explain.className = 'explain ok';
+              explain.textContent = '✓ ' + q.explain;
+            } else if (state === 'again') {
+              answer.hidden = false;
+              answer.innerHTML = '<strong>参考答案：</strong>' + q.answer;
+              const btn = actions.querySelector('.btn');
+              if (btn) btn.disabled = true;
+              explain.hidden = false;
+              explain.className = 'explain wrong';
+              explain.textContent = '自评"再看看"——在课末错题回顾里可以重评。';
+            }
+          }
+        });
+      }
+
+      function updateProgress() {
+        const el = document.getElementById('lesson-progress');
+        if (!el) return;
+        const total = quizBlocks(lesson).length;
+        const done = doneCount(states);
+        el.textContent = `已会 ${done}/${total} 题`;
+        el.className = total > 0 && done === total ? 'badge done' : 'badge doing';
+
+      }
+
+      function updateReview() {
+        const sec = document.getElementById('review');
+        if (!sec) return;
+        const qs = quizBlocks(lesson);
+        const qi = quizNums(lesson);
+        const hasAny = qs.some((q) => states[q.id]);
+        const list = CourseLogic.reviewList(states);
+        let html = '<h2>错题回顾</h2>';
+        if (list.length === 0) {
+          html += hasAny
+            ? '<p class="review-clear">本课错题清零 🎉</p>'
+            : '<p class="muted">答错的题和自评"再看看"的题会出现在这里。</p>';
+        } else {
+          html += list.map((qid) => {
+            const q = qs.find((x) => x.id === qid);
+            if (q.kind === 'qa') {
+              return `<div class="quiz-card" data-qid="${q.id}" data-state="${states[q.id]}">
+                <div class="quiz-head"><span class="qnum">练习 ${qi[q.id]}</span><span class="kind-badge">${KIND_LABEL[q.kind]}</span></div>
+                <div class="prompt">${q.prompt}</div>
+                <div class="qa-answer"><strong>参考答案：</strong>${q.answer}</div>
+                <div class="qa-points"><div class="pt-label">逐条对照——这次都答到了吗？</div>${q.points.map((p) =>
+                  `<label><input type="checkbox" data-qid="${q.id}"> ${p}</label>`).join('')}</div>
+                <div class="explain wrong">自评"再看看"——逐条对照要点，全勾完点"会了"。</div>
+                <div class="qa-btns"><button class="btn master" data-qid="${q.id}" disabled>会了</button></div>
+              </div>`;
+            }
+            return quizCard(q, qi[q.id], states[q.id]);
+          }).join('');
+        }
+        sec.innerHTML = html;
+      }
+
+      function applyState(qid, ev) {
+        const next = CourseLogic.nextStatus(states[qid] || null, ev);
+        states[qid] = next;
+        CourseLogic.saveState(store, lesson.id, qid, next);
+        applyCardState(qById(qid), next);
+        updateProgress();
+        updateReview();
+      }
+
+      function markWrongLive(card, text) {
+        const explain = card.querySelector('.explain');
+        explain.hidden = false;
+        explain.className = 'explain wrong';
+        explain.textContent = text;
+      }
+
+      function onPillClick(pill) {
+        const qid = pill.dataset.qid;
+        if (states[qid] === 'ok' || states[qid] === 'fixed') return; // 已锁题
+        const q = qById(qid);
+        const idx = Number(pill.dataset.idx);
+        if (q.options[idx].ok) {
+          applyState(qid, states[qid] === 'wrong' ? 'correct-retry' : 'correct-first');
+        } else {
+          if (!states[qid]) applyState(qid, 'wrong');
+          pill.classList.add('incorrect');
+          markWrongLive(pill.closest('.quiz-card'), '不对，再想想。');
+        }
+      }
+
+      function onBlankCheck(btn) {
+        const qid = btn.dataset.qid;
+        if (states[qid] === 'ok' || states[qid] === 'fixed') return;
+        const q = qById(qid);
+        const card = btn.closest('.quiz-card');
+        const input = card.querySelector('.blank-input');
+        if (CourseLogic.judgeBlank(q, input.value)) {
+          applyState(qid, states[qid] === 'wrong' ? 'correct-retry' : 'correct-first');
+        } else {
+          if (!states[qid]) applyState(qid, 'wrong');
+          input.classList.add('incorrect');
+          wrongCount[qid] = (wrongCount[qid] || 0) + 1;
+          if (CourseLogic.shouldReveal(wrongCount[qid])) revealBlank(card, q); else markWrongLive(card, '不对，再想想。');
+        }
+      }
+
+      // 第二次还错：把答案填进去、锁住；状态仍是答错，课末错题回顾里要重打一遍
+      function revealBlank(card, q) {
+        const input = card.querySelector('.blank-input');
+        const btn = card.querySelector('.btn.check');
+        input.value = q.accept[0];
+        input.classList.remove('incorrect');
+        input.classList.add('revealed');
+        input.disabled = true;
+        btn.disabled = true;
+        const explain = card.querySelector('.explain');
+        explain.hidden = false;
+        explain.className = 'explain wrong';
+        explain.textContent = `答案是“${q.accept[0]}”。${CourseLogic.plainExplain(q.explain)} 课末的错题回顾里再打一遍。`;
+      }
+
+      function onQaReveal(btn) {
+        const qid = btn.dataset.qid;
+        const q = qById(qid);
+        const card = btn.closest('.quiz-card');
+        const answer = card.querySelector('.qa-answer');
+        answer.hidden = false;
+        answer.innerHTML = '<strong>参考答案：</strong>' + q.answer;
+        card.querySelector('.qa-actions').innerHTML =
+          `<div class="qa-points"><div class="pt-label">逐条对照——你答到了吗？</div>${q.points.map((p) =>
+            `<label><input type="checkbox" data-qid="${qid}"> ${p}</label>`).join('')}</div>` +
+          `<div class="qa-btns"><button class="btn master" data-qid="${qid}" disabled>会了</button>` +
+          `<button class="btn-ghost again" data-qid="${qid}">再看看</button></div>`;
+      }
+
+      function renderLesson(lessonId) {
+        lesson = byId[lessonId];
+        if (!lesson || lesson.wip) { location.hash = '#/'; return; }
+        states = statesFor(lesson);
+        wrongCount = {};
+        const qi = quizNums(lesson);
+        const sectionsHtml = lesson.sections.map((sec) => {
+          const blocksHtml = sec.blocks.map((b) => {
+            if (b.type === 'text') return `<div class="text-block">${b.html}</div>${srcHtml(b)}`;
+            return quizCard(b, qi[b.id], states[b.id]);
+          }).join('');
+          return `<section class="lesson-sec"><h2>${sec.heading}</h2>${blocksHtml}</section>`;
+        }).join('');
+        root.innerHTML = `
+          <div class="topbar"><div class="crumb"><a href="#/">← 课程地图</a></div><button id="clear-progress" class="btn-danger-ghost" title="清除所有课的答题记录">清除答题记录</button></div>
+          <header class="lesson-head"><h1>第 ${lesson.num} 课 · ${lesson.title}</h1><span class="badge doing" id="lesson-progress"></span></header>
+          ${sectionsHtml}
+          <section class="review-sec" id="review"></section>
+          <div class="lesson-foot"><a class="btn-ghost" href="#/">← 返回课程地图</a>${lesson.more ? `<a class="btn-ghost" href="${CourseLogic.escHtml(lesson.more.u)}" target="_blank" rel="noopener">细讲版：${CourseLogic.escHtml(lesson.more.t)}</a>` : ''}</div>
+          ${storageNote}`;
+        quizBlocks(lesson).forEach((q) => {
+          if (states[q.id]) applyCardState(q, states[q.id], true);
+        });
+        updateProgress();
+        updateReview();
+      }
+
+      // 填空题按回车等于点"检查"
+      root.addEventListener('keydown', (e) => {
+        const t = e.target;
+        if (!CourseLogic.isSubmitKey(e) || !(t instanceof Element) || !t.classList.contains('blank-input')) return;
+        e.preventDefault();
+        const btn = t.closest('.quiz-card').querySelector('.btn.check');
+        if (btn && !btn.disabled) onBlankCheck(btn);
+      });
+      // 事件委托：root 元素本身不随 innerHTML 重建，监听器只需挂一次
+
+      root.addEventListener('click', (e) => {
+        const t = e.target;
+        if (!(t instanceof Element)) return;
+        if (t.classList.contains('pill')) { onPillClick(t); return; }
+        if (t.classList.contains('check')) { onBlankCheck(t); return; }
+        if (t.classList.contains('reveal')) { onQaReveal(t); return; }
+        if (t.classList.contains('master')) { applyState(t.dataset.qid, states[t.dataset.qid] === 'again' ? 'mastered' : 'correct-first'); return; }
+        if (t.classList.contains('again')) { applyState(t.dataset.qid, 'again'); return; }
+        if (t.id === 'clear-progress') { onClearProgress(); }
+      });
+      root.addEventListener('input', (e) => {
+        const t = e.target;
+        if (!(t instanceof Element) || !t.classList.contains('qa-input')) return;
+        const card = t.closest('.quiz-card');
+        const btn = card.querySelector('.btn.reveal');
+        if (btn) btn.disabled = t.value.trim().length === 0;
+      });
+      // 问答要点对照：全勾完才亮"会了"
+      root.addEventListener('change', (e) => {
+        const t = e.target;
+        if (!(t instanceof Element) || t.type !== 'checkbox') return;
+        const card = t.closest('.quiz-card');
+        if (!card) return;
+        const boxes = card.querySelectorAll('.qa-points input[type="checkbox"]');
+        const master = card.querySelector('.btn.master');
+        if (master) master.disabled = ![...boxes].every((b) => b.checked);
+      });
+
+      function route() {
+        const m = (location.hash || '#/').match(/^#\/lesson\/(l\d+)$/);
+        if (m) renderLesson(m[1]); else renderMap();
+        window.scrollTo(0, 0);
+      }
+      window.addEventListener('hashchange', route);
+      route();
+    })();
+  </script>
+</body>
+</html>

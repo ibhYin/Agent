@@ -24,6 +24,10 @@
 - 执行过程：工具名、参数、返回与耗时在右栏时间线实时展开，区分 LOCAL / MCP
 - 安全：工具沙箱（workspace/）、注入防护、API Key 加密存储
 
+## 配套教程：Agent 从入门到精通
+
+[`agent-course/`](agent-course/) 是一套独立的交互式课程（单文件、零依赖、可离线），从 LLM 基础讲到多智能体、安全与工程化，每个事实都有出处。它以 Agent 领域的知识地图为准，本项目只在每课末尾作为对照出现。双击 `agent-course/index.html` 即可学习，详见 [agent-course/README.md](agent-course/README.md)。
+
 ## 环境要求
 
 - Python 3.12+（推荐 conda 环境 `agent`；openai 3.x 与 mcp 2.x 都要求 3.10+，统一提到 3.12）
